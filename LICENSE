@@ -1,4 +1,43 @@
-MIT License
+MIT Non-Commercial License (MIT-NC / MITNC)
+============================================
+
+Copyright (c) 2026 xianzhige99
+
+本许可基于 MIT 许可证，并附加「仅限非商业用途」的限制。
+使用、复制、修改、合并、发布、分发、再许可或销售本软件的任何副本，即表示你接受本许可的全部条款。
+
+一、许可授予（MIT 条款）
+在遵守第二条的前提下，特此免费授予任何获得本软件及相关文档文件（"软件"）副本的人不受限制地处置本软件的权利，包括不受限制地使用、复制、修改、合并、发布、分发、再许可和/或销售本软件副本的权利，并允许获得本软件的人这样做，但须满足以下条件：
+
+上述版权声明和本许可声明应包含在本软件的所有副本或主要部分中。
+
+二、非商业限制
+本软件仅可用于非商业用途。
+「非商业用途」指不以营利为目的、不直接或间接获取商业利益的使用，包括：个人学习与日常使用、学术研究、教学、非营利组织或慈善机构使用，以及不收取费用的开源 / 个人项目。
+
+「商业用途」包括但不限于：
+1. 出售、出租、许可、订阅或以其他方式收费分发本软件或其衍生作品；
+2. 将本软件或其衍生作品集成、捆绑到商业产品或付费服务中，向他人提供；
+3. 使用本软件向他人提供收费的咨询、技术支持、定制开发、部署或托管服务；
+4. 以营利为目的的公司或其他组织，在其业务或生产经营中使用本软件（含内部使用）。
+
+三、商业授权
+如需将本软件用于商业用途，必须事先取得版权持有人的书面授权（商业许可）。
+联系方式：通过本仓库的 Issues 或 GitHub 主页（https://github.com/xianzhige99 ）联系作者。
+
+四、其他
+1. 本许可不授予任何商标使用权；MCHOSE（迈从）、XIBERIA（西伯利亚）、Logitech（罗技）等名称与商标归各自权利人所有，本软件与上述厂商无隶属或授权关系。
+2. 如果你违反本许可的任何条款，你依据本许可获得的授权自动终止。
+3. 版权持有人可以另行以其他许可（包括商业许可）发布本软件；本许可不限制版权持有人自身对软件的处置。
+
+五、免责声明（与 MIT 相同）
+本软件按「原样」提供，不附带任何明示或暗示的担保，包括但不限于对适销性、特定用途适用性和非侵权的担保。在任何情况下，作者或版权持有人均不对因本软件或本软件的使用或其他交易而引起的任何索赔、损害或其他责任负责，无论是在合同诉讼、侵权行为还是其他方面。
+
+----------------------------------------------------------------------
+
+English reference (the MIT License with a Non-Commercial condition)
+
+MIT Non-Commercial License (MIT-NC)
 
 Copyright (c) 2026 xianzhige99
 
@@ -9,8 +48,20 @@ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 copies of the Software, and to permit persons to whom the Software is
 furnished to do so, subject to the following conditions:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software.
+2. The Software may only be used for Non-Commercial Purposes.
+   "Non-Commercial Purposes" means personal, educational, academic research,
+   non-profit / charitable and other uses that are not intended for or
+   directed toward commercial advantage or monetary compensation.
+   "Commercial use" includes, without limitation: selling, renting, licensing,
+   sublicensing, charging for distribution of the Software or derivative
+   works; bundling or integrating the Software into a commercial product or
+   paid service offered to others; providing paid consulting, support,
+   customization, deployment or hosting services based on the Software; or
+   use within the business operations (including internal use) of a
+   for-profit company or other organization. Commercial use requires prior
+   written permission (a commercial license) from the copyright holder.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,

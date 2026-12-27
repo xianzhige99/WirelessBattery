@@ -1,6 +1,6 @@
 # 发布到 GitHub（发版手册）
 
-> 仓库已建好：<https://github.com/xianzhige99/WirelessBattery>（public，默认分支 `main`，MIT，已有 `v1.4.0`、`v1.4.4` 两个 Release）。
+> 仓库已建好：<https://github.com/xianzhige99/WirelessBattery>（public，默认分支 `main`；许可证自 2026-12-27 起为 **MIT-NC**（MIT + 非商业限制，见 `LICENSE`），此前版本为 MIT；已有 `v1.4.0`、`v1.4.4`、`v1.6.0` 三个 Release）。
 > **从 v1.5.0 起发布由标签驱动、CI 自动完成**：推一个 `v*` 标签 → GitHub Actions 编译、自检、打 zip、生成发布说明并创建 Release。本文按现状写；旧的手动建 Release 步骤收在 §4 作兜底。
 
 ## 1. 现状（发版前先看一眼）

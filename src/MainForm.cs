@@ -416,9 +416,5 @@ namespace WirelessBattery
             if (Visible) Activate();
         }
 
-        public void AppendLog(string message)
-        {
-            // 当前 UI 不显示日志，避免额外内存/重绘开销。
-        }
     }
 }

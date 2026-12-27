@@ -316,19 +316,6 @@ namespace WirelessBattery
             }
         }
 
-        /// <summary>清除某型号的缓存（设备重新插拔、后台上报设备变更时调用）。</summary>
-        public void ClearModel(string modelKey)
-        {
-            if (string.IsNullOrEmpty(modelKey)) return;
-            lock (_sync)
-            {
-                _settings.Probes.Remove(modelKey);
-                _deviceIndex.Remove(modelKey);
-                _lastProbeUtc.Remove(modelKey);
-                _probeCount.Remove(modelKey);
-            }
-        }
-
         /// <summary>清除全部缓存。线程安全：可能在界面线程被调用。</summary>
         public void InvalidateAll()
         {

@@ -30,7 +30,7 @@ $zipPath = Join-Path $outAbs ($name + ".zip")
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 
 # 不打包的内容：本地缓存、构建副产物、本机运行态
-$skipDirPrefix = @(".workbuddy/", "dist/", "__pycache__/", ".vs/", "bin/tests/")
+$skipDirPrefix = @("dist/", "__pycache__/", ".vs/", "bin/tests/")
 $skipFileExact = @("bin/scan.txt", "bin/crash.txt", "bin/settings.ini",
                    "bin/启动设备电量.cmd", "bin/打开设备电量.lnk", "启动设备电量.cmd")
 
@@ -92,7 +92,7 @@ WirelessBattery v$version  离线交接包（$stamp 生成）
           git config --global user.name  "你的名字"
           git config --global user.email "你的邮箱"
       然后在本目录执行  git status  就能看到完整历史。
-      （本包含 .git 目录，历史、分支、v1.3 / v1.4 标签都在。）
+       （本包默认含 .git 目录，历史、分支与版本标签都在。）
 
 四、换机器后第一次运行会看到什么
    - settings.ini 是便携的：如果从旧机器拷了配置，程序会发现机器指纹不同，
@@ -106,7 +106,7 @@ WirelessBattery v$version  离线交接包（$stamp 生成）
    - 想彻底干净：把本机 .git 整个目录替换回旧机器，历史即同步。
 
 六、包里有什么
-   src/            源码（C#，约 1 万行）
+   src/            源码（C#）
    tests/          纯逻辑自检（不碰硬件）
    tools/          打包、图标、诊断探针、界面截图工具
    docs/           决策记录、回归清单、发布步骤、交接说明
@@ -118,7 +118,7 @@ WirelessBattery v$version  离线交接包（$stamp 生成）
    使用说明.txt     面向使用者
 
    未包含：bin\settings.ini（本机运行态）、bin\tests\（诊断工具产物）、
-           dist\（历史发布包）、.workbuddy\（工具缓存）。
+           dist\（历史发布包）。
 "@
     $entry = $zip.CreateEntry("$name/先看我.txt", [System.IO.Compression.CompressionLevel]::Optimal)
     $stream = $entry.Open()

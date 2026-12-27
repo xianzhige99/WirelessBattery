@@ -327,7 +327,7 @@ UIPI 会阻止 Medium 程序注册 `Shell_NotifyIcon`。任选一种处理：
 ## 文件
 
 ```
-src/                 源码（39 个 .cs；MchoseReader / ActionsReader / JieliReader / GenericBatteryReader / LogitechReader 各自独立成文件）
+src/                 源码（38 个 .cs；MchoseReader / ActionsReader / JieliReader / GenericBatteryReader / LogitechReader 各自独立成文件）
 tests/               纯逻辑自检，不碰硬件
 tools/               打包、图标、诊断探针、界面截图等开发工具
 assets/app.ico       图标（多尺寸）
@@ -341,7 +341,6 @@ docs/                截图、决策记录、回归清单、验收口径、发�
 以管理员身份运行.bat  结束旧实例并以管理员权限重启（修复托盘）
 
 bin/                 构建产物：WirelessBattery.exe 与中文名副本
-output/              构建输出副本（含探针 exe，不入库）
 settings.ini         首次运行后生成（便携设置/计时，不入库）
 ```
 

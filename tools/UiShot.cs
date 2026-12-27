@@ -62,9 +62,9 @@ namespace WirelessBattery
 
             Console.WriteLine("saved: " + outPath);
 
-            // 全局设置窗口
-            string settingsShot = Path.Combine(Path.GetDirectoryName(outPath), "settings-form.png");
-            using (SettingsForm sf = new SettingsForm(settings, delegate { }))
+            // 全局设置窗口（构造参数与 SettingsForm 一致：保存回调、导出诊断回调；截图不触发保存/导出）
+            string settingsShot = Path.Combine(Path.GetDirectoryName(outPath), "settings.png");
+            using (SettingsForm sf = new SettingsForm(settings, delegate { }, delegate { return null; }))
             {
                 sf.Show();
                 Application.DoEvents();

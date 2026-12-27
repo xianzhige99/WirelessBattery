@@ -359,49 +359,6 @@ namespace WirelessBattery
             }
             return s;
         }
-        // ---- 设备状态（型号级）：把散落在各字典里的字段聚成一份可读视图 ----
-
-        /// <summary>
-        /// 取某型号的状态视图。只做只读聚合，不会凭空创建 Estimate/Runtime 条目
-        /// （否则会改变写盘内容）；还没有配置时对应字段为 null。
-        /// </summary>
-        public DeviceState GetDeviceState(string deviceKey)
-        {
-            lock (SyncRoot)
-            {
-                DeviceState st = new DeviceState();
-                st.Id = deviceKey ?? "";
-                st.Title = TitleOf(st.Id);
-                st.Category = DeviceState.CategoryOf(st.Id);
-                st.Enabled = IsDeviceEnabled(st.Id);
-                bool flag;
-                st.ShowCard = DeviceShowCard.TryGetValue(st.Id, out flag) ? flag : st.Enabled;
-                st.ShowTray = DeviceShowTray.TryGetValue(st.Id, out flag) ? flag : st.Enabled;
-                int order;
-                st.Order = DeviceOrder.TryGetValue(st.Id, out order) ? order : OrderOf(st.Id);
-                DateTime seen;
-                st.LastSeenUtc = DeviceLastSeen.TryGetValue(st.Id, out seen) ? seen : DateTime.MinValue;
-                EstimateConfig cfg;
-                st.Estimate = Estimates.TryGetValue(st.Id, out cfg) ? cfg : null;
-                RuntimeState rt;
-                st.Runtime = Runtime.TryGetValue(st.Id, out rt) ? rt : null;
-                return st;
-            }
-        }
-
-        /// <summary>把状态里的显示开关与排序写回（启用状态与计时各有专用入口，不在此处改）。</summary>
-        public void ApplyDeviceState(DeviceState st)
-        {
-            if (st == null || string.IsNullOrEmpty(st.Id)) return;
-            lock (SyncRoot)
-            {
-                DeviceShowCard[st.Id] = st.ShowCard;
-                DeviceShowTray[st.Id] = st.ShowTray;
-                DeviceOrder[st.Id] = st.Order;
-                if (st.LastSeenUtc != DateTime.MinValue) DeviceLastSeen[st.Id] = st.LastSeenUtc;
-            }
-        }
-
         /// <summary>枚举到该型号时更新“最后在线时间”（只改内存，随既有 Save 落盘，不额外增加写盘次数）。</summary>
         public void NoteSeen(string deviceKey)
         {
@@ -458,15 +415,6 @@ namespace WirelessBattery
             if (hadSeen) Flush();
         }
 
-        private int OrderOf(string deviceKey)
-        {
-            List<string> keys = GetDeviceKeys();
-            for (int i = 0; i < keys.Count; i++)
-            {
-                if (string.Equals(keys[i], deviceKey, StringComparison.OrdinalIgnoreCase)) return i;
-            }
-            return keys.Count;
-        }
         /// <summary>校验 GPW 参数；不合法只给原因，绝不自动修正。</summary>
         public static bool IsValidGpw(GpwConfig c, out string reason)
         {
@@ -790,22 +738,6 @@ namespace WirelessBattery
                     Runtime[deviceKey] = st;
                 }
                 return st;
-            }
-        }
-
-        public void MarkConnected(string deviceKey)
-        {
-            lock (SyncRoot)
-            {
-                RuntimeState st = GetRuntime(deviceKey);
-                if (!st.Connected || st.SinceUtc == DateTime.MinValue)
-                {
-                    st.Connected = true;
-                    st.SinceUtc = DateTime.UtcNow;
-                    st.LastLevel = 100;
-                    st.HasLastLevel = true;
-                    SaveDeferred();
-                }
             }
         }
 

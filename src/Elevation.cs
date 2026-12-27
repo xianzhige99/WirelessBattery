@@ -136,36 +136,6 @@ namespace WirelessBattery
             return false;
         }
 
-        /// <summary>同会话里是否有比当前进程完整性更高的 Explorer。</summary>
-        public static bool ExplorerIsHigher()
-        {
-            int current = GetIntegrityLevel(Process.GetCurrentProcess().Id);
-            if (current < 0) return false;
-            int session = Process.GetCurrentProcess().SessionId;
-            Process[] explorers = Process.GetProcessesByName("explorer");
-            try
-            {
-                for (int i = 0; i < explorers.Length; i++)
-                {
-                    try
-                    {
-                        if (explorers[i].SessionId != session) continue;
-                        int level = GetIntegrityLevel(explorers[i].Id);
-                        if (level > current) return true;
-                    }
-                    catch { }
-                }
-            }
-            finally
-            {
-                for (int i = 0; i < explorers.Length; i++)
-                {
-                    try { explorers[i].Dispose(); } catch { }
-                }
-            }
-            return false;
-        }
-
         public static bool NeedsElevation()
         {
             if (IsElevated()) return false;

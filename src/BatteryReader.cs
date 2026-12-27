@@ -685,11 +685,6 @@ namespace WirelessBattery
             _router.EnsureRecord(ProtocolRouter.ModelKeyOf(g), kind, ProbeValueKind.Percentage, ProtocolRouter.FirmwareHint(g));
         }
 
-        private static bool HasVendorInterface(HidGroup g, ushort vid)
-        {
-            return g.Vid == vid;
-        }
-
         private DeviceCardModel BaseCard(HidGroup g)
         {
             DeviceCardModel card = new DeviceCardModel();
@@ -1482,13 +1477,6 @@ namespace WirelessBattery
             int paren = s.IndexOf(" (");
             if (paren > 0) s = s.Substring(0, paren);
             return s.Trim();
-        }
-
-        public static Color ColorForLevel(int level)
-        {
-            if (level >= 60) return Color.FromArgb(18, 183, 106);
-            if (level >= 30) return Color.FromArgb(247, 144, 9);
-            return Color.FromArgb(240, 68, 56);
         }
 
         public BatteryResult ReadInterface(HidInterfaceInfo info)

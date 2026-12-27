@@ -9,6 +9,13 @@
 
 - **许可证由 MIT 改为 MITNC-1.0（MIT + NO CLAUDE License）**：`LICENSE` 替换为 [the-shop/mitnc](https://github.com/the-shop/mitnc) v1.0 的官方原文（仅把版权行改为 `Copyright (c) 2026 xianzhige99`，其余逐字一致）：对 Anthropic 以外的所有人保持 MIT 式宽松条款（可免费使用、复制、修改、合并、发布、分发、再许可、销售，**含商用**）；第 2 节把 Anthropic, PBC 及其关联方、代其行事的人员 / 外包及其爬虫、训练 / 评测管线、模型、产品与服务（Claude、Claude Code、ClaudeBot 等及内部研究模型）排除在授权之外，并明示保留文本与数据挖掘权（欧盟 2019/790 第 4(3) 条）；再分发 / 衍生作品须保留同一排除条款；违规自动终止违约方权利（非排除方非故意违约 30 天内可恢复）。README「许可」（含 MITNC-1.0 徽章）与 `docs/04` 同步更新。该许可是 source-available、非 OSI 开源（GitHub 显示 Other）。已在 v1.4.0 / v1.4.4 / v1.6.0 等历史标签与 Release 中发布的副本仍按其当时包含的 MIT 许可为准（已发出的授权不可撤回）；后续版本适用 MITNC-1.0。（更正记录：前一提交曾误改为自拟的 MIT-NC 非商业条款，已由本提交整篇替换。）
 
+### 清理（无用文件与死代码）
+
+- **删除仓库里用不上的文件**：根目录 `先看我.txt`（v1.4.0 离线开发包解压遗留的过期副本，`pack-dev.ps1` 打包时会自己生成包内说明）；`docs/tray-glyph-compare.png`（旧字形方案对比图，现无工具生成也无人引用）。
+- **删除死代码**（全仓库 0 调用，编译零警告、自检 359 条不变）：`src/DeviceState.cs` 整个文件及 `AppSettings.GetDeviceState / ApplyDeviceState / MarkConnected / OrderOf`（早期只读状态视图 API，现直接读写字典；`tests/SelfTest.cs` 对应断言改为只验 `AppSettings.DeviceTitle`）；`BatteryReader.HasVendorInterface / ColorForLevel`；`TrayManager.ShowBalloon`（已由 `ShowAlert` 取代）；`MainForm.AppendLog`（空方法）；`Elevation.ExplorerIsHigher`；`ProtocolRouter.ClearModel`（清缓存走 `InvalidateAll`）。`src/` 39 → **38** 个 `.cs`。
+- **修复开发工具**：`tools/UiShot.cs` 之前编译不过（`SettingsForm` 构造函数已改成 3 参），补上导出诊断回调后可编译运行，输出文件名 `settings-form.png` 改为与仓库一致的 `settings.png`（连同 `estimate-settings.png` / `estimate-settings-changed.png`）；已实测 `tools\build-tool.ps1 -Tool UiShot`、`-Tool K02BSProbe`、`tools\build-probe.ps1` 与 GpwShot 均编译通过。
+- **文档/配置对齐**：README 文件树去掉早已不再生成的 `output/` 行并把源码数改为 38；`.gitignore` 去掉 `output/` 与旧工作区目录 `.workbuddy/`；`docs/README.md` 图片计数改为 8 张 / README 引用 3 张并写明 UiShot 用法；`docs/00-交接.md` 更新行数，工具表补齐 `make-icon.ps1`、`UiShot.cs`/`build-tool.ps1`、`K02BSProbe.cs`、`GpwShot.cs`/`shot-gpw.ps1`、`pack-dev.ps1`，`build-probe.bat` 标明为双击包装；`tools/pack-dev.ps1` 去掉 `.workbuddy\` 与「v1.3 / v1.4 标签」「约 1 万行」等过期文案。
+
 ## 1.6.0 · 2026-12-27
 
 第 2 批「体验与兼容打磨」：按设备提醒阈值/静音（F9）→ 充电/断开事件提醒（F3）→ 托盘悬停全设备汇总（F5）→ 标准 HID 充电位（F17）→ XInput 手柄四档估算（F18）→ 罗技曲线库扩容（F16）。仍为事件驱动、零新线程/零新常驻定时器。**高 DPI 适配（F12）未在本批动代码**（需真机 125%/150% 截图对比后再改，见 `docs/00-交接.md` §8）。

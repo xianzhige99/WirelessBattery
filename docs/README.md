@@ -27,7 +27,7 @@ WirelessBattery（设备电量）的文档都在这里。第一次来按下面�
 
 ## 截图
 
-`docs/` 下另有 9 张图片：`screenshot.png`（主界面）、`settings.png`（设置）、`estimate-settings.png`（阶梯估算）、`gpw-display-settings.png`（GPW 电压设置）、`icon-preview.png` / `tray-icon-*.png`（托盘图标设计与实拍对照）。README 引用了其中 4 张，其余为图标设计留档。
+`docs/` 下另有 8 张图片：`screenshot.png`（主界面）、`settings.png`（设置）、`estimate-settings.png`（阶梯估算）、`gpw-display-settings.png`（GPW 电压设置）、`icon-preview.png` / `tray-icon-*.png`（托盘图标设计与实拍对照）。README 引用了其中 3 张，其余为设计留档；`settings.png` / `estimate-settings.png` 可用 `tools\build-tool.ps1 -Tool UiShot` 重新生成。
 
 ## 三条命令（5 秒上手）
 

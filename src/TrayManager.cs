@@ -352,12 +352,6 @@ namespace WirelessBattery
             return menu;
         }
 
-        public void ShowBalloon(string title, string text)
-        {
-            try { _icon.ShowBalloonTip(5000, title, text, ToolTipIcon.Info); }
-            catch { }
-        }
-
         public void Update(DeviceCardModel m)
         {
             string level = string.IsNullOrEmpty(m.LevelText) ? "" : m.LevelText;

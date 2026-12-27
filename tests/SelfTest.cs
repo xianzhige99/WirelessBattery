@@ -1100,7 +1100,7 @@ namespace WirelessBattery
             Check(XInputReader.SlotOfKey("XINPUT:2") == 1 && XInputReader.SlotOfKey("xinput:4") == 3, "SlotOfKey 解析正确（大小写不敏感）", "解析不符");
             Check(XInputReader.SlotOfKey("XINPUT:5") == -1 && XInputReader.SlotOfKey("XINPUT:0") == -1 && XInputReader.SlotOfKey("XINPUT:x") == -1 && XInputReader.SlotOfKey("MCHOSE") == -1, "越界/非法键返回 -1", "误判为合法");
             Check(XInputReader.IsXInputKey("XINPUT:1") && !XInputReader.IsXInputKey("BT:HEADSET"), "IsXInputKey 正确", "误判");
-            Check(AppSettings.DeviceTitle("XINPUT:2") == "游戏手柄 2 号位" && DeviceState.CategoryOf("XINPUT:2") == "手柄", "标题与类别", "不符");
+            Check(AppSettings.DeviceTitle("XINPUT:2") == "游戏手柄 2 号位", "XInput 标题", "不符");
             Check(ConfigStore.IsSafeDeviceId("XINPUT:1"), "XINPUT:1 通过型号级键白名单", "被拒");
 
             XInputPadInfo pad = new XInputPadInfo();

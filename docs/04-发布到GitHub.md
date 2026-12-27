@@ -8,9 +8,9 @@
 | 项 | 现状 |
 |---|---|
 | 远端 | `origin` → `https://github.com/xianzhige99/WirelessBattery.git`，默认分支 `main`，公开仓库 |
-| 远端 `main` | `7357458`（v1.4.4 时代）。v1.6.0 的全部改动目前还在本地工作区，**尚未提交、未打 tag、未推送** |
-| 远端标签 / Release | `v1.4.0`（zip + exe）、`v1.4.4`（单个裸 exe，无说明）。**最新 Release 目前还是 v1.4.4** |
-| 本地标签 | `v1.3-baseline`（仅本地）、`v1.4.0`（与远端同名但指向不同提交，见下方注意）、`v1.4.4`（`git fetch --tags` 取回，轻量 tag） |
+| 远端 `main` | `e2f6dfd`（v1.6.0，2026-12-27 发布）；本地 `main`、`origin/main` 与标签 `v1.6.0` 均在 `e2f6dfd` |
+| 远端标签 / Release | `v1.4.0`（zip + exe）、`v1.4.4`（单个裸 exe，无说明）、**`v1.6.0`**（2026-12-27 首次由 CI 自动发布：`WirelessBattery-1.6.0.0-win64.zip` 248,896 B，说明摘自 CHANGELOG + SHA256；`releases/latest` 现指向它） |
+| 本地标签 | `v1.3-baseline`（仅本地）、`v1.4.0`（与远端同名但指向不同提交，见下方注意）、`v1.4.4`（`git fetch --tags` 取回，轻量 tag）、`v1.6.0`（注释 tag） |
 | CI 工作流 | `.github/workflows/build.yml`：`push main` / PR / 手动 → `build` 任务（`build.ps1 -Clean -Strict` + `tests\run-tests.ps1` + 上传 exe 产物）；`push v* 标签` → 追加 `release` 任务 |
 | `release` 任务 | `tools\pack.ps1` 打 zip → `tools\release-notes.ps1 -Version <tag>` 从 `CHANGELOG.md` 摘出本节 → 追加 `SHA256` → 用 runner 自带的 `gh`（`GITHUB_TOKEN`，权限 `contents: write`）`gh release create`；**若该 tag 的 Release 已存在则改成 `gh release edit` + `gh release upload --clobber`** → 重跑是幂等的 |
 | 本机环境 | 装了 Git 与 Git Credential Manager（`credential.helper=manager`），`user.name=xianzhige99`；**本机没装 `gh` CLI**（也不需要，CI 在 GitHub 托管 runner 上跑，自带 `gh`） |
@@ -105,10 +105,12 @@ Add-Content -LiteralPath dist\notes.md -Value "`r`n---`r`nSHA256 ($($zip.Name)):
 | 本机提示 `gh : 无法将“gh”项识别为 cmdlet` | 本机没装 GitHub CLI，不影响发布：自动发布用的是 GitHub runner 自带的 `gh`；手动步骤用网页即可 |
 | 想改仓库简介 / 主页 | 仓库 Settings → Description / Website / Topics（例如 `wireless battery tray windows logitech mchose xinput csharp`），与代码发布无关 |
 
-## 6. 这次（v1.6.0）的命令速查
+## 6. 命令速查（以 v1.6.0 首次发布为例，下一版把版本号换掉即可）
+
+> v1.6.0 已按此流程发布成功（标签在修复提交 `e2f6dfd` 上：首次实跑的 `Publish GitHub Release` 因 stderr 坑失败，修复后移动 tag 重推，见 §5）。此后工作区应为干净状态。
 
 ```
-git status                                              # 应是 40+ 个已改/新增文件，无 bin/ dist/ settings.ini
+git status                                              # 应只有本次要提交的文件，无 bin/ dist/ settings.ini
 powershell -ExecutionPolicy Bypass -File build.ps1 -Clean -Strict
 powershell -ExecutionPolicy Bypass -File tests\run-tests.ps1
 powershell -ExecutionPolicy Bypass -File tools\release-notes.ps1 -Version v1.6.0

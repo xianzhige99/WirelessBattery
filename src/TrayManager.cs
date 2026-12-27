@@ -246,13 +246,16 @@ namespace WirelessBattery
     }
 
     /// <summary>
-    /// 托盘图标配色：鼠标绿、耳机蓝、电量低于 30% 红、充电中黄；
-    /// 满电 FC 跟随设备默认色（绿 / 蓝）。
+    /// 托盘图标配色：鼠标绿、耳机蓝、手柄紫（XInput）、电量低于 30% 红、充电中黄；
+    /// 满电 FC 跟随设备默认色（绿 / 蓝 / 紫）。
     /// </summary>
     internal static class TrayColors
     {
         public static readonly Color Mouse = Color.FromArgb(34, 197, 94);
         public static readonly Color Headset = Color.FromArgb(59, 130, 246);
+        public static readonly Color Gamepad = Color.FromArgb(139, 92, 246);
+        public static readonly Color Keyboard = Color.FromArgb(20, 184, 166);
+        public static readonly Color Other = Color.FromArgb(99, 102, 241);
         public static readonly Color Low = Color.FromArgb(240, 68, 56);
         public static readonly Color Charging = Color.FromArgb(250, 204, 21);
         public static readonly Color Warning = Color.FromArgb(247, 144, 9);
@@ -266,9 +269,23 @@ namespace WirelessBattery
                 || s.Contains("jieli") || s.Contains("杰理") || s.Contains("hands-free");
         }
 
+        /// <summary>XInput 手柄（标题“游戏手柄 N 号位” / 副标题带 XInput）。</summary>
+        public static bool IsGamepad(DeviceCardModel m)
+        {
+            string s = ((m.Title ?? "") + " " + (m.Subtitle ?? "")).ToLowerInvariant();
+            return s.Contains("手柄") || s.Contains("gamepad") || s.Contains("xinput") || s.Contains("controller");
+        }
+
         public static Color For(DeviceCardModel m)
         {
-            Color device = IsHeadset(m) ? Headset : Mouse;
+            // 用户在「类型」里显式选过 → 按所选类型；Auto → 沿用旧规则（手柄紫 → 耳机蓝 → 其余鼠标绿）。
+            Color device;
+            if (m.Kind == DeviceType.Mouse) device = Mouse;
+            else if (m.Kind == DeviceType.Headset) device = Headset;
+            else if (m.Kind == DeviceType.Gamepad) device = Gamepad;
+            else if (m.Kind == DeviceType.Keyboard) device = Keyboard;
+            else if (m.Kind == DeviceType.Other) device = Other;
+            else device = IsGamepad(m) ? Gamepad : (IsHeadset(m) ? Headset : Mouse);
             if (m.Charging) return Charging;     // 充电优先：没有百分比时也是黄色
             if (m.EstimateInvalid) return Warning;
             if (m.HasLevel && m.Level.HasValue && m.Level.Value < 30) return Low;
@@ -280,6 +297,7 @@ namespace WirelessBattery
     internal class TrayItem : IDisposable
     {
         private readonly NotifyIcon _icon;
+        private readonly Action _leftClick;
         private readonly Action _show;
         private readonly Action _refresh;
         private readonly Action _settings;
@@ -292,9 +310,10 @@ namespace WirelessBattery
 
         public string Key { get { return _key; } }
 
-        public TrayItem(string key, Action show, Action refresh, Action settings, Action exit)
+        public TrayItem(string key, Action leftClick, Action show, Action refresh, Action settings, Action exit)
         {
             _key = key;
+            _leftClick = leftClick;
             _show = show;
             _refresh = refresh;
             _settings = settings;
@@ -306,12 +325,19 @@ namespace WirelessBattery
             _currentHandle = IntPtr.Zero;
             _icon.Icon = _image;
             _icon.Visible = true;
-            _icon.DoubleClick += delegate { _show(); };
+            // 左键单击/双击都走“左键行为”（默认打开主界面，可在托盘右键菜单里改成打开设置/立即刷新）。
+            _icon.DoubleClick += delegate { LeftClick(); };
             _icon.MouseClick += delegate (object s, MouseEventArgs e)
             {
-                if (e.Button == MouseButtons.Left) _show();
+                if (e.Button == MouseButtons.Left) LeftClick();
             };
             _icon.ContextMenuStrip = BuildMenu();
+        }
+
+        private void LeftClick()
+        {
+            if (_leftClick != null) _leftClick();
+            else if (_show != null) _show();
         }
 
         private ContextMenuStrip BuildMenu()
@@ -383,60 +409,146 @@ namespace WirelessBattery
     {
         private readonly Dictionary<string, TrayItem> _items = new Dictionary<string, TrayItem>(StringComparer.OrdinalIgnoreCase);
         private readonly NotifyIcon _host;
+        private readonly AppSettings _settings;
+        private readonly Action _leftClick;
         private readonly Action _show;
         private readonly Action _refresh;
-        private readonly Action _settings;
+        private readonly Action _openSettings;
+        private readonly Action _openReleases;
         private readonly Action _exit;
+        private List<DeviceCardModel> _lastCards = new List<DeviceCardModel>();
         private IntPtr _hostHandle;
         private Icon _hostImage;
         private string _hostSig = "";
         private string _hostText = "";
         private bool _balloonShown;
 
-        public TrayManager(Action show, Action refresh, Action settings, Action exit)
+        public TrayManager(AppSettings settings, Action leftClick, Action show, Action refresh, Action openSettings, Action openReleases, Action exit)
         {
+            _settings = settings;
+            _leftClick = leftClick;
             _show = show;
             _refresh = refresh;
-            _settings = settings;
+            _openSettings = openSettings;
+            _openReleases = openReleases;
             _exit = exit;
 
             _host = new NotifyIcon();
             _host.Icon = AppIcon.Shared;
             _host.Text = "设备电量";
             _host.Visible = true;
-            _host.DoubleClick += delegate { _show(); };
-            _host.MouseClick += delegate (object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) _show(); };
+            _host.DoubleClick += delegate { OnLeftClick(); };
+            _host.MouseClick += delegate (object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) OnLeftClick(); };
             _host.ContextMenuStrip = BuildMenu();
         }
 
+        private void OnLeftClick()
+        {
+            if (_leftClick != null) _leftClick();
+            else if (_show != null) _show();
+        }
+
+        /// <summary>
+        /// 托盘右键菜单。带状态的项（左键单击子菜单、只显示已连接的设备）每次弹出前按当前设置同步勾选，
+        /// 点击后立即写回 settings.ini 并立刻生效，不用等下一轮扫描。
+        /// </summary>
         private ContextMenuStrip BuildMenu()
         {
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Items.Add("显示主界面", null, delegate { _show(); });
             menu.Items.Add("立即刷新", null, delegate { _refresh(); });
-            menu.Items.Add("设置", null, delegate { _settings(); });
+
+            ToolStripMenuItem clickMenu = new ToolStripMenuItem("左键单击");
+            ToolStripMenuItem clickMain = new ToolStripMenuItem("打开主界面");
+            clickMain.Click += delegate { SetLeftClick(TrayClickAction.ShowMain); };
+            ToolStripMenuItem clickSettings = new ToolStripMenuItem("打开设置");
+            clickSettings.Click += delegate { SetLeftClick(TrayClickAction.OpenSettings); };
+            ToolStripMenuItem clickRefresh = new ToolStripMenuItem("立即刷新");
+            clickRefresh.Click += delegate { SetLeftClick(TrayClickAction.RefreshNow); };
+            clickMenu.DropDownItems.Add(clickMain);
+            clickMenu.DropDownItems.Add(clickSettings);
+            clickMenu.DropDownItems.Add(clickRefresh);
+            menu.Items.Add(clickMenu);
+
+            ToolStripMenuItem onlyConnected = new ToolStripMenuItem("托盘只显示已连接的设备");
+            onlyConnected.Click += delegate
+            {
+                onlyConnected.Checked = !onlyConnected.Checked;
+                _settings.TrayOnlyConnected = onlyConnected.Checked;
+                _settings.Save();
+                Update(_lastCards);     // 立刻按新过滤重画托盘图标
+            };
+            menu.Items.Add(onlyConnected);
+
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("设置", null, delegate { _openSettings(); });
+            // F23：只打开浏览器到 Releases 页，程序本身不发任何网络请求。
+            menu.Items.Add("打开发布页（检查更新）", null, delegate { if (_openReleases != null) _openReleases(); });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("退出", null, delegate { _exit(); });
+
+            menu.Opening += delegate
+            {
+                clickMain.Checked = _settings.TrayLeftClick == TrayClickAction.ShowMain;
+                clickSettings.Checked = _settings.TrayLeftClick == TrayClickAction.OpenSettings;
+                clickRefresh.Checked = _settings.TrayLeftClick == TrayClickAction.RefreshNow;
+                onlyConnected.Checked = _settings.TrayOnlyConnected;
+                // F13：托盘菜单跟随系统深色（每次弹出前重查，用户在系统里切主题不用重启本程序）。
+                bool dark = SystemTheme.IsDarkApps();
+                if (dark && !(menu.Renderer is DarkMenuRenderer)) menu.Renderer = new DarkMenuRenderer();
+                else if (!dark && menu.Renderer is DarkMenuRenderer) menu.Renderer = null;
+            };
             return menu;
+        }
+
+        private void SetLeftClick(TrayClickAction action)
+        {
+            _settings.TrayLeftClick = action;
+            _settings.Save();
+        }
+
+        /// <summary>低电量提醒：用主图标发一条系统气泡（不抢焦点、未绑点击动作，点中也只是关闭）。</summary>
+        public void ShowAlert(string title, string text)
+        {
+            try { _host.ShowBalloonTip(6000, title, text, ToolTipIcon.Info); }
+            catch { }
+        }
+
+        /// <summary>某张设备卡是否应该在托盘里出现一个图标（F14：可只显示已连接的设备）。</summary>
+        internal static bool ShouldShowTray(DeviceCardModel m, bool onlyConnected)
+        {
+            if (m == null) return false;
+            if (onlyConnected) return m.Connected;
+            return m.Connected || m.HasLevel;
         }
 
         public void Update(List<DeviceCardModel> cards)
         {
+            if (cards == null) return;
+            _lastCards = cards;
+
+            // 先把当前要显示的卡片挑出来（F14 过滤），后面主设备、主图标提示、启动气泡都只看这几张。
+            bool onlyConnected = _settings.TrayOnlyConnected;
+            List<DeviceCardModel> visible = new List<DeviceCardModel>();
+            for (int i = 0; i < cards.Count; i++)
+            {
+                if (ShouldShowTray(cards[i], onlyConnected)) visible.Add(cards[i]);
+            }
+
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             TrayItem firstNew = null;
             DeviceCardModel primary = null;
-            for (int i = 0; i < cards.Count; i++)
+            for (int i = 0; i < visible.Count; i++)
             {
-                DeviceCardModel m = cards[i];
+                DeviceCardModel m = visible[i];
                 if (primary == null && m.Connected && m.HasLevel) primary = m;
-                if (!m.Connected && !m.HasLevel) continue;
                 string key = string.IsNullOrEmpty(m.DeviceKey) ? m.Title : m.DeviceKey;
                 if (seen.Contains(key)) key = key + "#" + i;
                 seen.Add(key);
                 TrayItem item;
                 if (!_items.TryGetValue(key, out item))
                 {
-                    item = new TrayItem(key, _show, _refresh, _settings, _exit);
+                    item = new TrayItem(key, OnLeftClick, _show, _refresh, _openSettings, _exit);
                     _items[key] = item;
                     if (firstNew == null) firstNew = item;
                 }
@@ -444,9 +556,9 @@ namespace WirelessBattery
             }
             if (primary == null)
             {
-                for (int i = 0; i < cards.Count; i++)
+                for (int i = 0; i < visible.Count; i++)
                 {
-                    if (cards[i].HasLevel) { primary = cards[i]; break; }
+                    if (visible[i].HasLevel) { primary = visible[i]; break; }
                 }
             }
 
@@ -460,19 +572,24 @@ namespace WirelessBattery
                 _items.Remove(remove[i]);
             }
 
-            UpdateHost(primary, cards);
+            UpdateHost(primary, visible);
             _host.Visible = true;
 
-            if (!_balloonShown && (firstNew != null || cards.Count > 0))
+            if (!_balloonShown && visible.Count > 0)
             {
                 _balloonShown = true;
-                try
+                // 启动气泡也遵守提醒设置：关闭 / 仅托盘图标 不弹；开启“自动静默”且当前有全屏应用时不弹。
+                bool silentFullscreen = _settings.LowAlertSilentFullscreen && FullscreenDetector.IsForegroundFullscreen();
+                if (LowBatteryAlert.ShouldToast(_settings.LowAlertMode, _settings.LowAlertSilentFullscreen, silentFullscreen))
                 {
-                    _host.ShowBalloonTip(5000, "设备电量已在后台运行",
-                        "托盘图标已添加。Windows 11 若把它放进 ^ 溢出区，可点 ^ 展开，右键图标可设置。",
-                        ToolTipIcon.Info);
+                    try
+                    {
+                        _host.ShowBalloonTip(5000, "设备电量已在后台运行",
+                            "托盘图标已添加。Windows 11 若把它放进 ^ 溢出区，可点 ^ 展开，右键图标可设置。",
+                            ToolTipIcon.Info);
+                    }
+                    catch { }
                 }
-                catch { }
             }
         }
 
@@ -494,23 +611,74 @@ namespace WirelessBattery
                 _hostSig = "app";
             }
 
-            string summary = "";
-            int shown = 0;
-            for (int i = 0; i < cards.Count && shown < 2; i++)
-            {
-                DeviceCardModel m = cards[i];
-                if (!m.HasLevel) continue;
-                if (summary.Length > 0) summary += " · ";
-                summary += m.Title + " " + m.LevelText;
-                shown++;
-            }
-            string text = summary.Length == 0 ? "设备电量 · 未发现设备" : "设备电量 · " + summary;
-            if (text.Length > 63) text = text.Substring(0, 60) + "...";
+            string text = FormatTraySummary(cards, 63);
             if (text != _hostText)
             {
                 _host.Text = text;
                 _hostText = text;
             }
+        }
+
+        /// <summary>
+        /// 主图标的悬停提示（F5）：列出**全部**有电量的设备，按电量从低到高排（最先该充电的在最前）；
+        /// 超过 maxChars（NotifyIcon.Text 的上限，取保守的 63）就尽量多放，放不下的用「 共N台」收尾；
+        /// 连第一台都放不下时截断第一台并加「…」。纯函数，可单测。
+        /// </summary>
+        internal static string FormatTraySummary(List<DeviceCardModel> cards, int maxChars)
+        {
+            const string prefix = "设备电量";
+            if (maxChars < prefix.Length + 2) maxChars = prefix.Length + 2;
+            if (cards == null || cards.Count == 0) return prefix + " · 未发现设备";
+            List<DeviceCardModel> withLevel = new List<DeviceCardModel>();
+            for (int i = 0; i < cards.Count; i++)
+            {
+                DeviceCardModel m = cards[i];
+                if (m != null && m.HasLevel && m.Level.HasValue) withLevel.Add(m);
+            }
+            if (withLevel.Count == 0) return prefix + " · 未发现设备";
+
+            // 电量升序（插入排序，保持同电量的原有先后，稳定）
+            DeviceCardModel[] sorted = withLevel.ToArray();
+            for (int i = 1; i < sorted.Length; i++)
+            {
+                DeviceCardModel cur = sorted[i];
+                int j = i - 1;
+                while (j >= 0 && sorted[j].Level.Value > cur.Level.Value)
+                {
+                    sorted[j + 1] = sorted[j];
+                    j--;
+                }
+                sorted[j + 1] = cur;
+            }
+
+            string text = prefix;
+            int placed = 0;
+            for (int i = 0; i < sorted.Length; i++)
+            {
+                string entry = sorted[i].Title + " " + (string.IsNullOrEmpty(sorted[i].LevelText) ? sorted[i].Level.Value + "%" : sorted[i].LevelText);
+                string candidate = text + " · " + entry;
+                string suffix = (i + 1 < sorted.Length) ? " 共" + sorted.Length + "台" : "";
+                if (candidate.Length + suffix.Length <= maxChars)
+                {
+                    text = candidate;
+                    placed++;
+                }
+                else break;
+            }
+            if (placed == 0)
+            {
+                string first = " · " + sorted[0].Title + " " + sorted[0].Level.Value + "%";
+                int room = maxChars - prefix.Length;
+                if (first.Length > room) first = room > 1 ? first.Substring(0, room - 1) + "…" : "";
+                text = prefix + first;
+                placed = 1;
+            }
+            if (placed < sorted.Length)
+            {
+                string more = " 共" + sorted.Length + "台";
+                if (text.Length + more.Length <= maxChars) text += more;
+            }
+            return text;
         }
 
         public void Dispose()

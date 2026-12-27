@@ -21,6 +21,13 @@ namespace WirelessBattery
         internal const string GlobalAutoStartWanted = "AutoStartWanted";
         // 写入这份配置的机器指纹（短哈希）。换机器时用它清掉“别人的最近见到”。
         internal const string GlobalMachine = "Machine";
+        // ---- v1.5.0：低电量提醒与托盘交互（旧版程序读不懂会忽略这几行，不影响旧配置）----
+        internal const string GlobalAlertMode = "AlertMode";                  // notify | tray | off
+        internal const string GlobalAlertSilent = "AlertSilentFullscreen";    // 1 | 0
+        internal const string GlobalTrayLeftClick = "TrayLeftClick";          // main | settings | refresh
+        internal const string GlobalTrayOnlyConnected = "TrayOnlyConnected";  // 1 | 0
+        // ---- v1.6.0 ----
+        internal const string GlobalNotifyEvents = "NotifyDeviceEvents";      // 1 | 0（F3 充电/断开事件提醒，默认 0）
 
         // ---- 分段前缀 ----
         private const string DevicePrefix = "Device.";
@@ -28,6 +35,8 @@ namespace WirelessBattery
         private const string RuntimePrefix = "Runtime.";
         private const string ProbePrefix = "Probe.";
         private const string GpwPrefix = "Gpw.";
+        // F9：每设备低电量提醒阈值覆盖，键形如 Alert.<型号键>.Threshold（0 = 静音；5..35 = 起始档位；缺键 = 跟随全局）
+        private const string AlertPrefix = "Alert.";
 
         // 写盘串行化：后台扫描线程与 UI 线程都会调 Save()。
         private static readonly object WriteSync = new object();
@@ -187,6 +196,48 @@ namespace WirelessBattery
                 s.MachineTag = val == null ? "" : val.Trim();
                 return;
             }
+            if (key.Equals(GlobalAlertMode, StringComparison.OrdinalIgnoreCase))
+            {
+                s.LowAlertMode = ParseAlertMode(val);
+                return;
+            }
+            if (key.Equals(GlobalAlertSilent, StringComparison.OrdinalIgnoreCase))
+            {
+                s.LowAlertSilentFullscreen = val == "1" || val.Equals("true", StringComparison.OrdinalIgnoreCase);
+                return;
+            }
+            if (key.Equals(GlobalTrayLeftClick, StringComparison.OrdinalIgnoreCase))
+            {
+                s.TrayLeftClick = ParseTrayClick(val);
+                return;
+            }
+            if (key.Equals(GlobalTrayOnlyConnected, StringComparison.OrdinalIgnoreCase))
+            {
+                s.TrayOnlyConnected = val == "1" || val.Equals("true", StringComparison.OrdinalIgnoreCase);
+                return;
+            }
+            if (key.Equals(GlobalNotifyEvents, StringComparison.OrdinalIgnoreCase))
+            {
+                s.NotifyDeviceEvents = val == "1" || val.Equals("true", StringComparison.OrdinalIgnoreCase);
+                return;
+            }
+            if (key.StartsWith(AlertPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                string restA = key.Substring(AlertPrefix.Length);
+                int dotA = restA.LastIndexOf('.');
+                if (dotA <= 0) return;
+                string devA = restA.Substring(0, dotA);
+                string fieldA = restA.Substring(dotA + 1);
+                if (!fieldA.Equals("Threshold", StringComparison.OrdinalIgnoreCase)) return;
+                if (!IsSafeDeviceId(devA)) return;
+                int tv;
+                // 只收 0（静音）或 5..35 的 5 的倍数；乱写的值直接忽略（保持“跟随全局”）。
+                if (int.TryParse(val, out tv) && (tv == 0 || (tv >= LowBatteryAlert.StepPercent && tv <= LowBatteryAlert.StartPercent && tv % LowBatteryAlert.StepPercent == 0)))
+                {
+                    lock (s.SyncRoot) { s.AlertThresholds[devA] = tv; }
+                }
+                return;
+            }
             // 兼容 1.2 的旧键，读取但不再使用。
             if (key.Equals("BtEstimate", StringComparison.OrdinalIgnoreCase)) return;
             if (key.StartsWith("FullHours.", StringComparison.OrdinalIgnoreCase)) return;
@@ -286,6 +337,12 @@ namespace WirelessBattery
                     DateTime dt;
                     if (DateTime.TryParse(val, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out dt))
                         s.DeviceLastSeen[dev] = dt;
+                }
+                else if (field.Equals("Type", StringComparison.OrdinalIgnoreCase))
+                {
+                    // 用户选的设备类型：mouse / headset / gamepad / keyboard / other；auto 或不认识的值不落条目（= 自动识别）。
+                    DeviceType dtype = DeviceTypes.Parse(val, DeviceType.Auto);
+                    if (dtype != DeviceType.Auto) s.DeviceTypeOverrides[dev] = dtype;
                 }
                 return;
             }
@@ -426,7 +483,58 @@ namespace WirelessBattery
                 { int v; if (int.TryParse(val, out v)) st.LastDualReported = v; }
                 else if (field.Equals("LastDualHeldHours", StringComparison.OrdinalIgnoreCase))
                 { double v; if (double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out v)) st.LastDualHeldHours = v; }
+                else if (field.Equals("AlertStep", StringComparison.OrdinalIgnoreCase))
+                {
+                    int v;
+                    if (int.TryParse(val, out v) && v >= 0 && v <= LowBatteryAlert.StartPercent) st.LowAlertStep = v;
+                }
+                else if (field.Equals("EvChg", StringComparison.OrdinalIgnoreCase))
+                {
+                    int v;
+                    if (int.TryParse(val, out v) && v >= -1 && v <= 1) st.EventCharging = v;
+                }
+                else if (field.Equals("EvConn", StringComparison.OrdinalIgnoreCase))
+                {
+                    int v;
+                    if (int.TryParse(val, out v) && v >= -1 && v <= 1) st.EventConnected = v;
+                }
             }
+        }
+
+        /// <summary>提醒方式 ↔ 落盘文本（notify / tray / off）。不认识的值一律回落到“系统通知”。</summary>
+        internal static string AlertModeText(AlertMode mode)
+        {
+            if (mode == AlertMode.TrayOnly) return "tray";
+            if (mode == AlertMode.Off) return "off";
+            return "notify";
+        }
+
+        internal static AlertMode ParseAlertMode(string val)
+        {
+            if (val != null)
+            {
+                if (val.Equals("tray", StringComparison.OrdinalIgnoreCase)) return AlertMode.TrayOnly;
+                if (val.Equals("off", StringComparison.OrdinalIgnoreCase)) return AlertMode.Off;
+            }
+            return AlertMode.Notify;
+        }
+
+        /// <summary>托盘左键行为 ↔ 落盘文本（main / settings / refresh）。不认识的值回落到“打开主界面”。</summary>
+        internal static string TrayClickText(TrayClickAction action)
+        {
+            if (action == TrayClickAction.OpenSettings) return "settings";
+            if (action == TrayClickAction.RefreshNow) return "refresh";
+            return "main";
+        }
+
+        internal static TrayClickAction ParseTrayClick(string val)
+        {
+            if (val != null)
+            {
+                if (val.Equals("settings", StringComparison.OrdinalIgnoreCase)) return TrayClickAction.OpenSettings;
+                if (val.Equals("refresh", StringComparison.OrdinalIgnoreCase)) return TrayClickAction.RefreshNow;
+            }
+            return TrayClickAction.ShowMain;
         }
 
         private static void ApplyGpwField(AppSettings s, string field, string val)
@@ -517,7 +625,10 @@ namespace WirelessBattery
             {
                 string dir = Path.GetDirectoryName(path);
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                List<string> lines = BuildLines(s);
+                // 先在配置锁内把整份配置拍成快照：扫描线程随时可能在改 Runtime/Estimates/Probes 等字典，
+                // 不能在无锁状态下边写边枚举。写文件再走独立的写锁（两把锁不嵌套，避免死锁）。
+                List<string> lines;
+                lock (s.SyncRoot) { lines = BuildLines(s); }
                 lock (WriteSync)
                 {
                     return WriteAtomic(path, lines.ToArray());
@@ -534,7 +645,18 @@ namespace WirelessBattery
             lines.Add(GlobalInterval + "=" + s.IntervalSeconds.ToString(inv));
             lines.Add(GlobalCloseToTray + "=" + (s.CloseToTray ? "1" : "0"));
             lines.Add(GlobalAutoStartWanted + "=" + (s.AutoStartWanted ? "1" : "0"));
+            lines.Add(GlobalAlertMode + "=" + AlertModeText(s.LowAlertMode));
+            lines.Add(GlobalAlertSilent + "=" + (s.LowAlertSilentFullscreen ? "1" : "0"));
+            lines.Add(GlobalTrayLeftClick + "=" + TrayClickText(s.TrayLeftClick));
+            lines.Add(GlobalTrayOnlyConnected + "=" + (s.TrayOnlyConnected ? "1" : "0"));
+            lines.Add(GlobalNotifyEvents + "=" + (s.NotifyDeviceEvents ? "1" : "0"));
             if (!string.IsNullOrEmpty(s.MachineTag)) lines.Add(GlobalMachine + "=" + s.MachineTag);
+            foreach (KeyValuePair<string, int> alertKv in s.AlertThresholds)
+            {
+                if (!IsSafeDeviceId(alertKv.Key)) continue;
+                int av = alertKv.Value <= 0 ? 0 : (alertKv.Value >= LowBatteryAlert.StartPercent ? LowBatteryAlert.StartPercent : alertKv.Value);
+                lines.Add(AlertPrefix + alertKv.Key + ".Threshold=" + av.ToString(inv));
+            }
             List<string> deviceKeys = s.GetDeviceKeys();
             for (int i = 0; i < deviceKeys.Count; i++)
             {
@@ -555,6 +677,9 @@ namespace WirelessBattery
                 string customName;
                 if (s.DeviceNames.TryGetValue(dev, out customName) && !string.IsNullOrEmpty(customName))
                     lines.Add(DeviceField(dev, "Name") + "=" + customName);
+                DeviceType dtype;
+                if (s.DeviceTypeOverrides.TryGetValue(dev, out dtype) && dtype != DeviceType.Auto)
+                    lines.Add(DeviceField(dev, "Type") + "=" + DeviceTypes.Key(dtype));
                 DateTime seen;
                 if (s.DeviceLastSeen.TryGetValue(dev, out seen))
                     lines.Add(DeviceField(dev, "LastSeen") + "=" + seen.ToUniversalTime().ToString("o", inv));
@@ -593,6 +718,9 @@ namespace WirelessBattery
                 lines.Add(RuntimeField(kv.Key, "LastDualLevel") + "=" + st.LastDualLevel.ToString(inv));
                 lines.Add(RuntimeField(kv.Key, "LastDualReported") + "=" + st.LastDualReported.ToString(inv));
                 lines.Add(RuntimeField(kv.Key, "LastDualHeldHours") + "=" + st.LastDualHeldHours.ToString("0.###", inv));
+                lines.Add(RuntimeField(kv.Key, "AlertStep") + "=" + st.LowAlertStep.ToString(inv));
+                lines.Add(RuntimeField(kv.Key, "EvChg") + "=" + st.EventCharging.ToString(inv));
+                lines.Add(RuntimeField(kv.Key, "EvConn") + "=" + st.EventConnected.ToString(inv));
             }
             foreach (KeyValuePair<string, ProbeRecord> kv in s.Probes)
             {

@@ -81,7 +81,9 @@ namespace WirelessBattery
         public const int SuccessValidDays = 3650;
 
         private readonly AppSettings _settings;
-        private readonly object _sync = new object();
+        // 与配置读写共用同一把锁（AppSettings.SyncRoot）：写盘在锁内枚举 Probes 时，
+        // 路由层不能同时在增删；反之亦然。初始化在构造函数里完成。
+        private readonly object _sync;
         // 下面三个表只存内存：它们是“这次连接里协议怎么寻址”，不是身份，不落盘。
         private readonly Dictionary<string, int> _deviceIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         /// <summary>本次会话读到的设备 PID（只存内存：它决定用哪条电池曲线，重新接入时重读一次即可）。</summary>
@@ -95,6 +97,7 @@ namespace WirelessBattery
         public ProtocolRouter(AppSettings settings)
         {
             _settings = settings ?? new AppSettings();
+            _sync = _settings.SyncRoot;
         }
 
         /// <summary>型号级键：大写十六进制 VID_PID，例如 3837_100A、046D_C539。</summary>

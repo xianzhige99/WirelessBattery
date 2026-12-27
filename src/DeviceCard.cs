@@ -23,6 +23,7 @@ namespace WirelessBattery
         private LinkLabel _estimateSetup;
         private LinkLabel _gpwSetup;
         private LinkLabel _rename;
+        private LinkLabel _typeLink;
         private DeviceCardModel _model;
 
         /// <summary>卡片上的“阶梯估算”复选框已移除，开关只在“阶梯设置”窗口里。</summary>
@@ -30,6 +31,7 @@ namespace WirelessBattery
         public Action<DeviceCardModel> EstimateSetupRequested;
         public Action<DeviceCardModel> GpwSetupRequested;
         public Action<DeviceCardModel> RenameRequested;
+        public Action<DeviceCardModel> TypeRequested;
 
         public DeviceCard()
         {
@@ -68,9 +70,7 @@ namespace WirelessBattery
             _hintNormalFont = Ui.Font(8.8f, FontStyle.Regular);
             _hintWarnFont = Ui.Font(8.8f, FontStyle.Bold);
             _hint = NewLabel("", 8.8f, FontStyle.Regular, Ui.Muted);
-            Font initialHintFont = _hint.Font;
             _hint.Font = _hintNormalFont;
-            if (initialHintFont != null) initialHintFont.Dispose();
             _hint.AutoEllipsis = true;
             Controls.Add(_hint);
 
@@ -131,6 +131,19 @@ namespace WirelessBattery
             };
             Controls.Add(_rename);
 
+            // 「类型」：让用户自己选设备类型（鼠标/耳机/手柄/键盘/其他），只影响配色，不影响读数。
+            _typeLink = new LinkLabel();
+            _typeLink.Text = "类型";
+            _typeLink.Font = Ui.Font(8.2f, FontStyle.Regular);
+            _typeLink.LinkColor = Ui.Accent;
+            _typeLink.ActiveLinkColor = Color.FromArgb(67, 56, 202);
+            _typeLink.AutoSize = true;
+            _typeLink.LinkClicked += delegate
+            {
+                if (_model != null && TypeRequested != null) TypeRequested(_model);
+            };
+            Controls.Add(_typeLink);
+
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             LayoutChildren();
         }
@@ -151,7 +164,7 @@ namespace WirelessBattery
             _model = m;
             _title.Text = m.Title;
             _subtitle.Text = m.Subtitle;
-            _badge.Text = string.IsNullOrEmpty(m.Mode) || m.Mode == "未连接" ? "—" : m.Mode;
+            _badge.Text = m.ModeKind == DeviceMode.Unknown || m.ModeKind == DeviceMode.Disconnected ? "—" : m.Mode;
             _linkBadge.Text = m.Connected ? "已连接" : "未连接";
             _linkBadge.ForeColor = m.Connected ? Ui.Text : Ui.Muted;
             _linkBadge.BackColor = Color.FromArgb(242, 244, 247);
@@ -194,7 +207,7 @@ namespace WirelessBattery
             }
             else
             {
-                _badge.BackColor = BadgeBack(m.Mode);
+                _badge.BackColor = BadgeBack(m.ModeKind);
                 _badge.ForeColor = accent;
             }
 
@@ -203,21 +216,26 @@ namespace WirelessBattery
             // 命中设备曲线后，这个入口只剩显示平滑可调，叫「电压设置」会误导。
             _gpwSetup.Text = m.UsesDeviceCurve ? "显示设置" : "电压设置";
             _rename.Visible = true;
+            _typeLink.Visible = true;
 
             // 卡片子控件是独立窗口；父卡片重绘时不一定带上它们。
             // 显式连子控件一起失效，避免第一张卡片偶发只画白底不画文字。
             Invalidate(true);
         }
 
-        private static Color BadgeBack(string mode)
+        /// <summary>模式徽标底色：按枚举取色（以前是对中文文案做 IndexOf，改文案就会串色）。</summary>
+        internal static Color BadgeBack(DeviceMode mode)
         {
-            if (string.IsNullOrEmpty(mode)) return Color.FromArgb(242, 244, 247);
-            if (mode.IndexOf("双模", StringComparison.OrdinalIgnoreCase) >= 0) return Color.FromArgb(244, 243, 255);
-            if (mode.IndexOf("2.4G", StringComparison.OrdinalIgnoreCase) >= 0) return Color.FromArgb(238, 244, 255);
-            if (mode.IndexOf("蓝牙", StringComparison.OrdinalIgnoreCase) >= 0) return Color.FromArgb(232, 247, 255);
-            if (mode.IndexOf("连接中", StringComparison.OrdinalIgnoreCase) >= 0) return Color.FromArgb(255, 247, 230);
-            if (mode.IndexOf("未连接", StringComparison.OrdinalIgnoreCase) >= 0) return Color.FromArgb(242, 244, 247);
-            return Color.FromArgb(244, 243, 255);
+            switch (mode)
+            {
+                case DeviceMode.Dual: return Color.FromArgb(244, 243, 255);
+                case DeviceMode.Wireless24G: return Color.FromArgb(238, 244, 255);
+                case DeviceMode.Bluetooth: return Color.FromArgb(232, 247, 255);
+                case DeviceMode.Transition: return Color.FromArgb(255, 247, 230);
+                case DeviceMode.Disconnected:
+                case DeviceMode.Unknown: return Color.FromArgb(242, 244, 247);
+                default: return Color.FromArgb(244, 243, 255);   // Hid 等：与旧版 default 分支同色
+            }
         }
 
         protected override void OnResize(EventArgs e)
@@ -231,8 +249,9 @@ namespace WirelessBattery
             base.Dispose(disposing);
             if (disposing)
             {
-                if (_hintNormalFont != null) { _hintNormalFont.Dispose(); _hintNormalFont = null; }
-                if (_hintWarnFont != null) { _hintWarnFont.Dispose(); _hintWarnFont = null; }
+                // F25：Ui.Font 返回的是全进程共享的缓存实例，这里只清引用、不能 Dispose。
+                _hintNormalFont = null;
+                _hintWarnFont = null;
             }
         }
 
@@ -265,11 +284,13 @@ namespace WirelessBattery
             _detail.Location = new Point(pad, 164);
             int rightArea = 190;
             _detail.Size = new Size(Math.Max(80, w - pad * 2 - rightArea), 18);
-            // 右下角一行链接从右往左排：重命名 → 电压设置 → 阶梯设置。
+            // 右下角一行链接从右往左排：重命名 → 类型 → 电压设置 → 阶梯设置（rightArea=190 仍放得下）。
             int checkY = 163;
             int rightX = w - pad;
             _rename.Location = new Point(rightX - _rename.Width, checkY);
             rightX = _rename.Left - 10;
+            _typeLink.Location = new Point(rightX - _typeLink.Width, checkY);
+            rightX = _typeLink.Left - 10;
             _gpwSetup.Location = new Point(rightX - _gpwSetup.Width, checkY);
             if (_gpwSetup.Visible) rightX = _gpwSetup.Left - 10;
             _estimateSetup.Location = new Point(rightX - _estimateSetup.Width, checkY);

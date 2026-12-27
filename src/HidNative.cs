@@ -61,13 +61,22 @@ namespace WirelessBattery
         public int LogicalMin;
         public int LogicalMax;
 
+        // HID Battery System 页（0x85）的充电状态用法（HID Usage Tables：Charging 0x2A / Discharging 0x2B / NotCharging 0x2C）。
+        // 这些是布尔状态位，不是电量百分比，必须和 Battery Strength 分开认。
+        public bool IsChargingUsage { get { return UsagePage == 0x0085 && !IsRange && Usage == 0x002A; } }
+        public bool IsDischargingUsage { get { return UsagePage == 0x0085 && !IsRange && Usage == 0x002B; } }
+        public bool IsNotChargingUsage { get { return UsagePage == 0x0085 && !IsRange && Usage == 0x002C; } }
+        public bool IsChargeStateUsage { get { return IsChargingUsage || IsDischargingUsage || IsNotChargingUsage; } }
+
         public bool IsBatteryUsage
         {
             get
             {
                 if (UsagePage == 0x0006 && (Usage == 0x0020 || (IsRange && UsageMin <= 0x0020 && UsageMax >= 0x0020))) return true;
                 if (UsagePage == 0x000D && (Usage == 0x003B || (IsRange && UsageMin <= 0x003B && UsageMax >= 0x003B))) return true;
-                if (UsagePage == 0x0085) return true;
+                // 0x85 页：充电状态位（Charging / Discharging / NotCharging）不是电量值，排除掉，
+                // 否则会被当成百分比字段读出 0 / 100%（F17 修正）。
+                if (UsagePage == 0x0085) return !IsChargeStateUsage;
                 return false;
             }
         }

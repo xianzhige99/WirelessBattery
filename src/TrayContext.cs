@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -21,6 +22,8 @@ namespace WirelessBattery
         private System.Windows.Forms.Timer _recheckTimer;
         private System.Windows.Forms.Timer _modeTimer;
         private System.Windows.Forms.Timer _flushTimer;
+        // 唤醒/解锁/设备插拔后的“防抖立即刷新”共用的一个一次性定时器（500ms）。
+        private System.Windows.Forms.Timer _quickTimer;
         private MainForm _form;
         private ScanResult _lastResult;
         private bool _busy;
@@ -98,6 +101,15 @@ namespace WirelessBattery
             _service = new BatteryService(Settings);
             FillEnabledSnapshot();
 
+            // F6：系统唤醒 / 解锁后立即刷新（不用等下一个刷新间隔）。
+            // SystemEvents 的回调在它自己的隐藏窗口线程上，统一由 PostQuickRefresh 转回界面线程。
+            try
+            {
+                Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
+                Microsoft.Win32.SystemEvents.SessionSwitch += OnSessionSwitch;
+            }
+            catch { }
+
             // 先用上次保存的电量把卡片/托盘画出来，避免首轮读取（尤其 MCHOSE
             // 休眠重试）期间卡片缺失。后台扫描完成后会原地刷新。
             _lastResult = Settings.BuildCachedResult();
@@ -153,7 +165,7 @@ namespace WirelessBattery
             if (!probe) return false;
             try
             {
-                _tray = new TrayManager(ShowMain, Refresh, ShowSettings, Exit);
+                _tray = new TrayManager(Settings, OnTrayLeftClick, ShowMain, Refresh, ShowSettings, OpenReleasesPage, Exit);
                 if (_lastResult != null) _tray.Update(_lastResult.Cards);
                 return true;
             }
@@ -277,15 +289,279 @@ namespace WirelessBattery
         }
 
         /// <summary>
-        /// 系统报告 HID/音频设备节点变化（插拔、配对）：清空型号级探测缓存，
-        /// 让下一次刷新重新探测，而不是继续用旧的“未识别”结论。
-        /// 由主窗体在界面线程调用。
+        /// 系统报告 HID/音频设备节点变化（插拔、配对）：清空型号级探测缓存（让下一次刷新重新探测，
+        /// 而不是继续用旧的“未识别”结论），并防抖 500ms 后立即刷新一次（F6）。
+        /// 由主窗体在界面线程调用；一次插拔会连发多条节点变化消息，由防抖合并成一次扫描。
         /// </summary>
         public void OnDeviceNodesChanged()
         {
             if (_exit) return;
             try { _service.InvalidateProbes(); }
             catch { }
+            PostQuickRefresh();
+        }
+
+        // ---------------- F6：唤醒 / 解锁 / 插拔后立即刷新 ----------------
+
+        private void OnPowerModeChanged(object sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == Microsoft.Win32.PowerModes.Resume) PostQuickRefresh();
+        }
+
+        private void OnSessionSwitch(object sender, Microsoft.Win32.SessionSwitchEventArgs e)
+        {
+            if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock) PostQuickRefresh();
+        }
+
+        /// <summary>把“立即刷新”请求转到界面线程（SystemEvents 回调不在界面线程）。</summary>
+        private void PostQuickRefresh()
+        {
+            if (_exit) return;
+            try
+            {
+                if (_marshal.InvokeRequired)
+                {
+                    _marshal.BeginInvoke(new Action(PostQuickRefresh));
+                    return;
+                }
+                ScheduleQuickRefresh();
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 500ms 防抖后刷新：同一个 _quickTimer 被重复触发时只重新计时，不再新建；
+        /// 触发后自己停掉并置空，不常驻、不轮询。
+        /// </summary>
+        private void ScheduleQuickRefresh()
+        {
+            if (_exit) return;
+            if (_quickTimer == null)
+            {
+                _quickTimer = new System.Windows.Forms.Timer();
+                _quickTimer.Interval = 500;
+                _quickTimer.Tick += delegate
+                {
+                    if (_quickTimer != null)
+                    {
+                        _quickTimer.Stop();
+                        _quickTimer.Dispose();
+                        _quickTimer = null;
+                    }
+                    Refresh();
+                };
+            }
+            else
+            {
+                _quickTimer.Stop();
+            }
+            _quickTimer.Start();
+        }
+
+        /// <summary>F23：用系统默认浏览器打开发布页；程序自身不联网（README「隐私」有说明）。</summary>
+        private void OpenReleasesPage()
+        {
+            try { Process.Start(AppSettings.ReleasesUrl); }
+            catch { }
+        }
+
+        /// <summary>托盘图标左键单击（含双击）：按设置 打开主界面 / 打开设置 / 立即刷新（F24）。</summary>
+        private void OnTrayLeftClick()
+        {
+            if (_exit) return;
+            switch (Settings.TrayLeftClick)
+            {
+                case TrayClickAction.OpenSettings:
+                    ShowSettingsFromIpc();
+                    break;
+                case TrayClickAction.RefreshNow:
+                    Refresh();
+                    break;
+                default:
+                    ShowMain();
+                    break;
+            }
+        }
+
+        // ---------------- F1：低电量提醒（35% 起每 5% 一档；三档提醒方式 + 全屏自动静默） ----------------
+
+        /// <summary>
+        /// 每轮扫描结果出来后评估各设备的低电量提醒。只在“到档”的那一轮动作一次：
+        ///   · 起始阈值默认 35%，可按设备覆盖（F9：跟随全局 / 静音 / 5..35；静音的设备直接跳过）；
+        ///   · 充电中 → 重新上膛（state=0），不提醒；
+        ///   · 未连接 / 没有电量 / 阶梯设置有误 / 电压异常 → 不评估；
+        ///   · 命中一档：系统通知档且未全屏静默 → 弹一条系统气泡并记账；
+        ///               仅托盘图标档 → 静默记账（靠图标颜色/数字），不弹；
+        ///               全屏自动静默命中（或托盘不可用）→ 暂不记账，退出全屏后的下一轮刷新补发一条当前电量。
+        /// </summary>
+        private void EvaluateLowAlerts(List<DeviceCardModel> cards)
+        {
+            AlertMode mode = Settings.LowAlertMode;
+            if (mode == AlertMode.Off || cards == null) return;
+            for (int i = 0; i < cards.Count; i++)
+            {
+                DeviceCardModel c = cards[i];
+                if (c == null || string.IsNullOrEmpty(c.DeviceKey)) continue;
+                if (!c.Connected || !c.HasLevel || !c.Level.HasValue) continue;
+                if (c.EstimateInvalid || c.IsError) continue;
+                int level = c.Level.Value;
+                int? perDevice = Settings.GetAlertThreshold(c.DeviceKey);
+                if (perDevice.HasValue && perDevice.Value <= 0) continue;          // F9：该设备静音
+                int threshold = perDevice.HasValue ? perDevice.Value : LowBatteryAlert.StartPercent;
+                int fireLevel = -1;
+                lock (Settings.SyncRoot)
+                {
+                    RuntimeState st = Settings.GetRuntime(c.DeviceKey);
+                    if (c.Charging)
+                    {
+                        if (st.LowAlertStep != 0) { st.LowAlertStep = 0; Settings.SaveDeferred(); }
+                        continue;
+                    }
+                    int newState;
+                    if (!LowBatteryAlert.Evaluate(level, st.LowAlertStep, threshold, out newState))
+                    {
+                        if (newState != st.LowAlertStep) { st.LowAlertStep = newState; Settings.SaveDeferred(); }
+                        continue;
+                    }
+                    bool fullscreen = mode == AlertMode.Notify && Settings.LowAlertSilentFullscreen
+                        && FullscreenDetector.IsForegroundFullscreen();
+                    bool willToast = _tray != null && LowBatteryAlert.ShouldToast(mode, Settings.LowAlertSilentFullscreen, fullscreen);
+                    if (willToast)
+                    {
+                        st.LowAlertStep = newState;
+                        Settings.SaveDeferred();
+                        fireLevel = level;
+                    }
+                    else if (mode != AlertMode.Notify)
+                    {
+                        // 仅托盘图标：静默记账，切回系统通知后不补发旧档位。
+                        st.LowAlertStep = newState;
+                        Settings.SaveDeferred();
+                    }
+                }
+                if (fireLevel >= 0 && _tray != null)
+                {
+                    try { _tray.ShowAlert(LowBatteryAlert.TitleOf(fireLevel), LowBatteryAlert.MessageOf(c.Title, fireLevel)); }
+                    catch { }
+                }
+            }
+        }
+
+        // ---------------- F3：充电开始 / 充电结束 / 断开连接 事件提醒（默认关） ----------------
+
+        /// <summary>
+        /// 每轮扫描后顺手记录设备事件并（在设置打开时）提醒。默认关闭（NotifyDeviceEvents=false）；
+        /// 只在「系统通知」档位且未触发全屏自动静默时弹；事件是瞬时的，静默/非通知档直接丢弃、不补发。
+        /// XInput 手柄掉线后不再出现在卡片里，额外按“上次记录为已连接、这次卡片里没有”补一次断开事件。
+        /// </summary>
+        private void EvaluateDeviceEvents(List<DeviceCardModel> cards)
+        {
+            if (!Settings.NotifyDeviceEvents || cards == null) return;
+            AlertMode mode = Settings.LowAlertMode;
+            List<string[]> toasts = new List<string[]>();
+            bool fullscreen = mode == AlertMode.Notify && Settings.LowAlertSilentFullscreen && FullscreenDetector.IsForegroundFullscreen();
+            bool allowToast = _tray != null && LowBatteryAlert.ShouldToast(mode, Settings.LowAlertSilentFullscreen, fullscreen);
+
+            for (int i = 0; i < cards.Count; i++)
+            {
+                DeviceCardModel c = cards[i];
+                if (c == null || string.IsNullOrEmpty(c.DeviceKey)) continue;
+                DeviceEventKind ev;
+                lock (Settings.SyncRoot)
+                {
+                    RuntimeState st = Settings.GetRuntime(c.DeviceKey);
+                    ev = DeviceEventRules.Transition(st.EventConnected, st.EventCharging, c.Connected, c.HasLevel, c.Charging);
+                    int nc, nchg;
+                    DeviceEventRules.NextState(st.EventConnected, st.EventCharging, c.Connected, c.HasLevel, c.Charging, out nc, out nchg);
+                    if (nc != st.EventConnected || nchg != st.EventCharging)
+                    {
+                        st.EventConnected = nc;
+                        st.EventCharging = nchg;
+                        Settings.SaveDeferred();
+                    }
+                }
+                if (!allowToast || ev == DeviceEventKind.None) continue;
+                int level = c.HasLevel && c.Level.HasValue ? c.Level.Value : -1;
+                toasts.Add(EventToast(c.Title, ev, level));
+            }
+
+            // XInput 手柄掉线后 API 直接不再返回该槽位、卡片随之消失：按上次记录补发“已断开”。
+            List<string> vanished = new List<string>();
+            lock (Settings.SyncRoot)
+            {
+                foreach (KeyValuePair<string, RuntimeState> kv in Settings.Runtime)
+                {
+                    if (!XInputReader.IsXInputKey(kv.Key)) continue;
+                    if (kv.Value.EventConnected != 1) continue;
+                    if (!Settings.IsDeviceEnabled(kv.Key)) continue;
+                    bool stillThere = false;
+                    for (int i = 0; i < cards.Count; i++)
+                    {
+                        if (cards[i] != null && string.Equals(cards[i].DeviceKey, kv.Key, StringComparison.OrdinalIgnoreCase)) { stillThere = true; break; }
+                    }
+                    if (stillThere) continue;
+                    kv.Value.EventConnected = 0;
+                    kv.Value.EventCharging = -1;
+                    Settings.SaveDeferred();
+                    vanished.Add(kv.Key);
+                }
+            }
+            if (allowToast && vanished.Count > 0)
+            {
+                for (int i = 0; i < vanished.Count; i++)
+                    toasts.Add(EventToast(Settings.TitleOf(vanished[i]), DeviceEventKind.Disconnected, -1));
+            }
+
+            if (!allowToast) return;
+            for (int i = 0; i < toasts.Count; i++)
+            {
+                try { _tray.ShowAlert(toasts[i][0], toasts[i][1]); }
+                catch { }
+            }
+        }
+
+        private static string[] EventToast(string title, DeviceEventKind ev, int level)
+        {
+            string head;
+            string tail;
+            if (ev == DeviceEventKind.ChargeStart) { head = "开始充电"; tail = "正在充电"; }
+            else if (ev == DeviceEventKind.ChargeStop) { head = "充电结束"; tail = "已停止充电"; }
+            else { head = "设备已断开"; tail = "已断开连接"; }
+            string text = level >= 0
+                ? string.Format("{0} {1}，{2} {3}%。", title, tail, ev == DeviceEventKind.Disconnected ? "最后电量" : "当前", level)
+                : string.Format("{0} {1}。", title, tail);
+            return new string[] { head, text };
+        }
+
+        // ---------------- F10：设置页「导出诊断」 ----------------
+
+        /// <summary>
+        /// 用当前服务同步扫一轮（与 --once 的 scan.txt 同格式），写到 exe 同目录（不可写则临时目录），
+        /// 并在资源管理器里选中该文件。返回导出的路径；正在刷新时返回 null（调用方提示稍后再试）。
+        /// 不新建线程、不常驻，scan.txt 只在用户点按钮时生成。
+        /// </summary>
+        public string ExportDiagnostics()
+        {
+            if (_exit || _busy) return null;
+            _busy = true;
+            try
+            {
+                List<string> logs = new List<string>();
+                Action<string> previous = _service.Log;
+                _service.Log = delegate (string s) { logs.Add(s); };
+                ScanResult result;
+                try { result = _service.Scan(); }
+                finally { _service.Log = previous; }
+                string text = Program.ComposeScanReport(result, logs);
+                string path = Program.WriteScanReport(text);
+                try { Process.Start("explorer.exe", "/select,\"" + path + "\""); }
+                catch { }
+                return path;
+            }
+            finally
+            {
+                _busy = false;
+            }
         }
 
         public void Refresh()
@@ -335,6 +611,10 @@ namespace WirelessBattery
                 catch { }
             }
             if (_form != null && !_form.IsDisposed) _form.UpdateCards(result);
+            try { EvaluateLowAlerts(kept); }
+            catch { }
+            try { EvaluateDeviceEvents(kept); }
+            catch { }
             if (result.PendingDisconnect) ScheduleRecheck();
             if (result.RecheckAfterMs > 0) ScheduleModeRecheck(result.RecheckAfterMs);
             SyncTimerInterval(result);
@@ -409,7 +689,7 @@ namespace WirelessBattery
             _settingsOpen = true;
             try
             {
-                using (SettingsForm f = new SettingsForm(Settings, ApplySettings))
+                using (SettingsForm f = new SettingsForm(Settings, ApplySettings, ExportDiagnostics))
                 {
                     if (_form != null && _form.Visible) f.ShowDialog(_form);
                     else f.ShowDialog();
@@ -559,6 +839,22 @@ namespace WirelessBattery
             Refresh();
         }
 
+        /// <summary>「设备类型」小窗（卡片右下角「类型」）：用户自己选类型，只影响配色；保存后立刻重扫并按新类型重建卡片与托盘图标。</summary>
+        public void ShowDeviceType(string key, string title)
+        {
+            using (DeviceTypeForm f = new DeviceTypeForm(Settings, key, title, OnDeviceTypeChanged))
+            {
+                if (_form != null && _form.Visible) f.ShowDialog(_form);
+                else f.ShowDialog();
+            }
+        }
+
+        private void OnDeviceTypeChanged()
+        {
+            // 类型只影响配色：重扫一轮（ScanCore 末尾 ApplyDeviceType）刷新卡片主题色与托盘图标颜色。
+            Refresh();
+        }
+
         public void OnMainFormClosed()
         {
             if (!_exit && !Settings.CloseToTray) Exit();
@@ -568,8 +864,15 @@ namespace WirelessBattery
         {
             if (_exit) return;
             _exit = true;
+            try
+            {
+                Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+                Microsoft.Win32.SystemEvents.SessionSwitch -= OnSessionSwitch;
+            }
+            catch { }
             try { if (_showEvent != null) _showEvent.Set(); } catch { }
-            try { if (_timer != null) _timer.Stop(); } catch { }
+            try { if (_timer != null) { _timer.Stop(); _timer.Dispose(); _timer = null; } } catch { }
+            try { if (_quickTimer != null) { _quickTimer.Stop(); _quickTimer.Dispose(); _quickTimer = null; } } catch { }
             try { if (_flushTimer != null) { _flushTimer.Stop(); _flushTimer.Dispose(); _flushTimer = null; } } catch { }
             try { Settings.Flush(); } catch { }
             try { if (_trayRetry != null) { _trayRetry.Stop(); _trayRetry.Dispose(); _trayRetry = null; } } catch { }

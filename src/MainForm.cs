@@ -17,8 +17,8 @@ namespace WirelessBattery
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
         /// <summary>
-        /// 接收设备节点变化消息（插拔/配对）。不枚举窗口、不注册设备接口，
-        /// 只清空型号级探测缓存，下一次刷新自然重新探测。
+        /// 接收设备节点变化消息（插拔/配对）。不枚举窗口、不注册设备接口：
+        /// 清空型号级探测缓存，并由 TrayContext 防抖 500ms 后立即刷新一次（F6）。
         /// </summary>
         protected override void WndProc(ref Message m)
         {
@@ -277,6 +277,10 @@ namespace WirelessBattery
                             card.RenameRequested += delegate (DeviceCardModel model)
                             {
                                 _ctx.ShowDeviceName(model.DeviceKey, model.Title);
+                            };
+                            card.TypeRequested += delegate (DeviceCardModel model)
+                            {
+                                _ctx.ShowDeviceType(model.DeviceKey, model.Title);
                             };
                             _cardMap[key] = card;
                         }

@@ -1,201 +1,122 @@
-# 发布到 GitHub：从零操作手册
+# 发布到 GitHub（发版手册）
 
-> 面向第一次发布仓库的人。每一步都写了"点哪里、看到什么、出问题怎么办"。
-> 仓库地址：https://github.com/xianzhige99/WirelessBattery
+> 仓库已建好：<https://github.com/xianzhige99/WirelessBattery>（public，默认分支 `main`，MIT，已有 `v1.4.0`、`v1.4.4` 两个 Release）。
+> **从 v1.5.0 起发布由标签驱动、CI 自动完成**：推一个 `v*` 标签 → GitHub Actions 编译、自检、打 zip、生成发布说明并创建 Release。本文按现状写；旧的手动建 Release 步骤收在 §4 作兜底。
 
----
+## 1. 现状（发版前先看一眼）
 
-## 0. 现在这台电脑上已经准备好的东西
-
-| 项目 | 状态 |
+| 项 | 现状 |
 |---|---|
-| 本地 git 仓库 | 已有，分支 `main`，提交历史完整 |
-| 提交者身份 | 已配置（`Xianzhige99` / `bestxzh@gmail.com`） |
-| 待发布文件 | 见 `git ls-files`，共 50 个；无 `settings.ini`、无 `bin/`、无临时文件 |
-| 敏感信息 | 已清理：删掉了指向别人电脑的旧快捷方式，仓库内无绝对路径/用户名 |
-| 许可 | `LICENSE`（MIT） |
-| CI | `.github/workflows/build.yml`（每次 push 自动编译 + 跑自检） |
-| 发布包脚本 | `tools/pack.ps1` → `dist/WirelessBattery-1.4.0.0-win64.zip` |
+| 远端 | `origin` → `https://github.com/xianzhige99/WirelessBattery.git`，默认分支 `main`，公开仓库 |
+| 远端 `main` | `7357458`（v1.4.4 时代）。v1.6.0 的全部改动目前还在本地工作区，**尚未提交、未打 tag、未推送** |
+| 远端标签 / Release | `v1.4.0`（zip + exe）、`v1.4.4`（单个裸 exe，无说明）。**最新 Release 目前还是 v1.4.4** |
+| 本地标签 | `v1.3-baseline`（仅本地）、`v1.4.0`（与远端同名但指向不同提交，见下方注意）、`v1.4.4`（`git fetch --tags` 取回，轻量 tag） |
+| CI 工作流 | `.github/workflows/build.yml`：`push main` / PR / 手动 → `build` 任务（`build.ps1 -Clean -Strict` + `tests\run-tests.ps1` + 上传 exe 产物）；`push v* 标签` → 追加 `release` 任务 |
+| `release` 任务 | `tools\pack.ps1` 打 zip → `tools\release-notes.ps1 -Version <tag>` 从 `CHANGELOG.md` 摘出本节 → 追加 `SHA256` → 用 runner 自带的 `gh`（`GITHUB_TOKEN`，权限 `contents: write`）`gh release create`；**若该 tag 的 Release 已存在则改成 `gh release edit` + `gh release upload --clobber`** → 重跑是幂等的 |
+| 本机环境 | 装了 Git 与 Git Credential Manager（`credential.helper=manager`），`user.name=xianzhige99`；**本机没装 `gh` CLI**（也不需要，CI 在 GitHub 托管 runner 上跑，自带 `gh`） |
 
-你只需要做下面 5 步。
+> **标签注意（别踩）**：不要用 `git push --tags` / `git push --force --tags`——本地 `v1.4.0` 与远端 `v1.4.0` 同名但指向不同提交（远端 tag 指向 `4297257`），`git fetch` 时就会报 `would clobber existing tag`。发版**只推单个新标签**：`git push origin v1.6.0`。
+> 想顺手把本地 `v1.4.0` 对齐成远端那份（可选，不影响发布）：`git tag -d v1.4.0` 然后 `git fetch origin tag v1.4.0`。
 
----
+## 2. 发新版步骤（推荐：标签触发 CI）
 
-## 1. 在 GitHub 上创建空仓库
+1. **本地验证**（见 §3 清单）：`build.ps1 -Clean -Strict` 零警告、`tests\run-tests.ps1` 全 PASS、`tools\pack.ps1` 产物正常。
+2. **版本号与更新记录**：`src/AssemblyInfo.cs` 是版本号唯一真源（或 `build.ps1 -Version x.y.z` 自动写回）；`CHANGELOG.md` 顶部加新一节，标题必须形如 `## 1.6.0 · 2026-12-27`（`release-notes.ps1` 按 `## <版本>` 摘取，摘出来的内容就是 Release 说明）。
+   先本地预览一下说明是否非空、正确：
+   ```
+   powershell -ExecutionPolicy Bypass -File tools\release-notes.ps1 -Version v1.6.0
+   ```
+3. **提交并推送 `main`**：
+   ```
+   git status
+   git add -A
+   git commit -m "feat: v1.6.0 ..."
+   git push origin main
+   ```
+   推送后 CI 的 `build` 任务会自动跑一遍编译 + 自检（绿灯说明远端也能构建）。
+4. **打注释标签并只推这一个标签**：
+   ```
+   git tag -a v1.6.0 -m "1.6.0：一句话摘要"
+   git push origin v1.6.0
+   ```
+5. **看 CI**：仓库页面 → Actions → `build` 工作流里对应 `v1.6.0` 的那次运行：`build` → `release` 两个任务都应成功。失败时点开 `release` 任务的日志看是哪一步（见 §5）。
+6. **验收 Release**：Releases 页面出现 `v1.6.0`：
+   - 附件是 `WirelessBattery-1.6.0.0-win64.zip`（不再是单个裸 exe）；
+   - 说明是 `CHANGELOG.md` 的 1.6.0 一节，末尾有 `SHA256 (WirelessBattery-1.6.0.0-win64.zip): ...`；
+   - `https://github.com/xianzhige99/WirelessBattery/releases/latest` 已指向 `v1.6.0`。
+   可顺手下载 zip 解压，核对 `build-info.txt` 里的版本与提交，再启动一次确认界面正常。
 
-1. 浏览器打开 https://github.com/new
-2. **Repository name** 填 `WirelessBattery`（必须和你要用的地址一致，大小写不敏感但建议一致）
-3. **Description** 可以填：`Windows 外设电量托盘工具：MCHOSE / 西伯利亚 K02BS / 罗技 HID++`
-4. 选 **Public**（想私有就 Private，但别人看不到）
-5. **下面三个勾选项全部不要勾**（Add a README file / Add .gitignore / Choose a license）——
-   你本地已经有这些文件，勾了会造成"两边都有内容"，第一次推送会冲突
-6. 点 **Create repository**
+> `release` 任务只在 `refs/tags/v*` 上运行；普通分支提交不会发布 Release，只会产出 Actions 里的临时 artifact（保留期后自动清理）。
 
-创建完页面会显示一段命令，忽略它，直接做第 2 步。
+## 3. 发布前检查清单
 
-> 如果你之前已经建过这个仓库，且里面是空的（只有 GitHub 自动生成的一行提示），也没问题；
-> 只要**没有** README / .gitignore / LICENSE 文件即可。
+- [ ] `powershell -ExecutionPolicy Bypass -File build.ps1 -Clean -Strict` → `Build OK`，零警告
+- [ ] `powershell -ExecutionPolicy Bypass -File tests\run-tests.ps1` → `ALL PASS`（当前 359 条）
+- [ ] `src/AssemblyInfo.cs` 版本号、`CHANGELOG.md` 顶部一节、`README.md` 标题里的版本号三者一致
+- [ ] `tools\release-notes.ps1 -Version vX.Y.Z` 输出非空且包含本版全部要点（该脚本必须保持 **UTF-8 带 BOM**，否则中文注释会吞掉下一行代码）
+- [ ] `tools\pack.ps1` 跑通，`dist\WirelessBattery-<版本>-win64.zip` 里没有 `settings.ini`、`scan.txt`、`bin/`、`tmp/` 等个人/临时文件
+- [ ] `git status` 里没有未预期的改动（`bin/`、`dist/`、`settings.ini`、`tmp/` 都已被 `.gitignore` 排除）
+- [ ] 文档与代码一致：`README.md` 功能/截图/数字、`docs/00-交接.md` 的计数与「同步状态」、`docs/02-决策记录.md` 新 ADR 编号
+- [ ] 真机冒烟（可选但推荐）：`--once` / `--json` / `--tray` / `--settings` 在 `%TEMP%` 副本里跑一遍，不动自己的 `bin\settings.ini`
 
----
+## 4. 手动补发 / 兜底（CI 不可用时）
 
-## 2. 关联远程仓库（一次就够）
-
-打开 **Git Bash**（开始菜单搜 "Git Bash"），粘贴：
-
-```bash
-cd "/c/Users/ZX/WorkBuddy/无线设备电量"
-git remote add origin https://github.com/xianzhige99/WirelessBattery.git
-git remote -v
-```
-
-最后一行应该看到两行 `origin  https://github.com/xianzhige99/WirelessBattery.git (fetch/push)`。
-
-> 如果提示 `remote origin already exists`，说明已经加过了，跳过这句即可。
-
----
-
-## 3. 推送代码
-
-```bash
-cd "/c/Users/ZX/WorkBuddy/无线设备电量"
-git push -u origin main
-```
-
-**第一次推送会弹窗要授权**，按下面任一方式做：
-
-- **方式 A（推荐，最省事）**：弹窗里选 `Sign in with your browser` →
-  浏览器登录 GitHub → 点 `Authorize Git Credential Manager` → 回到命令行，推送继续。
-  凭据会存进 Windows 凭据管理器，以后不用再登。
-- **方式 B（用 Token）**：GitHub 头像 → Settings → Developer settings →
-  Personal access tokens → Tokens (classic) → Generate new token →
-  勾 `repo` → 生成后复制那串 `ghp_...`，
-  在弹窗里 **Username** 填 `xianzhige99`、**Password** 粘贴 token（不是账号密码）。
-
-**看到什么算成功**：最后几行类似
+**本地打包与说明**
 
 ```
- * [new branch]      main -> main
-branch 'main' set up to track 'origin/main'.
-```
-
-刷新仓库页面，应该能看到 50 个文件和 README。
-
-### 推送失败怎么办
-
-| 报错 | 原因 | 处理 |
-|---|---|---|
-| `Authentication failed` | 用了账号密码 | 改用上面的 Token 或浏览器登录 |
-| `remote: Repository not found` | 仓库名拼错 / 没建 / 无权访问 | 核对 `git remote -v` 的地址 |
-| `Updates were rejected` | 远程已有提交（建仓时勾了 README） | 见下方"远程已有内容" |
-| `failed to push some refs` + `non-fast-forward` | 同上 | 同上 |
-| 卡在 `Writing objects` 很久 | 网络 | 稍等；或 `git config --global http.postBuffer 524288000` 后重试 |
-
-**远程已有内容**（建仓时勾了 README）二选一：
-
-```bash
-# 方案一：把远程那个初始提交合并进来（保留双方）
-git pull --rebase origin main
-git push -u origin main
-
-# 方案二：强行用本地覆盖（远程只有一行自动生成的 README，可直接覆盖）
-git push -u origin main --force
-```
-
----
-
-## 4. 打版本标签（让 Release 有版本号）
-
-```bash
-cd "/c/Users/ZX/WorkBuddy/无线设备电量"
-git tag -a v1.4.0 -m "1.4.0：K02BS 连接判定修复、阶梯设置页重排、关机暂停计时"
-git push origin v1.4.0
-```
-
-标签推上去后，仓库页面的 **Releases** 里会出现 `v1.4.0` 草稿入口。
-
----
-
-## 5. 发布 Release（用户下载的地方）
-
-1. 先生成发布包。打开 **PowerShell**（开始菜单搜 "PowerShell"），执行：
-
-```
-cd C:\Users\ZX\WorkBuddy\无线设备电量
 powershell -ExecutionPolicy Bypass -File tools\pack.ps1
+powershell -ExecutionPolicy Bypass -File tools\release-notes.ps1 -Version v1.6.0 -OutFile dist\notes.md
+# 追加校验值（与 CI 同格式）
+$zip = Get-ChildItem dist\WirelessBattery-*-win64.zip | Select-Object -First 1
+Add-Content -LiteralPath dist\notes.md -Value "`r`n---`r`nSHA256 ($($zip.Name)): $((Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash)" -Encoding UTF8
 ```
 
-产物在 `dist\WirelessBattery-1.4.0.0-win64.zip`（约 195 KB，含 exe、两个 bat、使用说明、
-示例配置、构建信息）。这个脚本会先重新编译，所以包里的 exe 一定是当前代码。
+**网页手动发布**
 
-2. 浏览器打开 https://github.com/xianzhige99/WirelessBattery/releases/new
-3. **Choose a tag** → 选 `v1.4.0`（刚推的）
-4. **Release title** 填 `v1.4.0`
-5. **Describe this release** 可以整段复制 `CHANGELOG.md` 里 `## 1.4.0` 那一节
-6. 把 `WirelessBattery-1.4.0.0-win64.zip` **拖进** "Attach binaries" 区域，等上传完成
-7. 点 **Publish release**
+1. 先按 §2 第 4 步把标签推到远端。
+2. 仓库 → Releases → Draft a new release → **Choose a tag** 选刚推的 `vX.Y.Z`。
+3. Title 填 `vX.Y.Z`；说明粘贴 `dist\notes.md` 的内容（或直接贴 CHANGELOG 里这一节 + SHA256 行）。
+4. 上传 `dist\WirelessBattery-<版本>-win64.zip` → **Publish release**。
 
-> exe 不进仓库是故意的：仓库只放源码（干净、可 review），二进制走 Release 附件。
-> 这样 `git clone` 只有 800 KB 左右。
+**已发布 Release 的修正 / 重传**
 
----
+- 网页：编辑 Release 说明，或删除旧附件再上传新附件；
+- 有 `gh` 的机器：`gh release edit vX.Y.Z --title vX.Y.Z --notes-file dist\notes.md`、`gh release upload vX.Y.Z dist\WirelessBattery-x.y.z.0-win64.zip --clobber`；
+- 重跑 CI：Actions → 对应运行 → **Re-run all jobs**（`release` 任务检测到 Release 已存在会自动改说明并覆盖 zip，可安全重跑）。
 
-## 6. 仓库页面的几个小设置（建议）
+**撤销一个刚发的版本（慎用：已公开的历史尽量只发新版本修正，不改写）**
 
-| 位置 | 设置 |
+1. 网页删除该 Release（或 `gh release delete vX.Y.Z --yes`）；
+2. `git push origin :refs/tags/vX.Y.Z`（删远端标签）→ `git tag -d vX.Y.Z`（删本地标签）。
+
+## 5. 常见问题
+
+| 现象 | 原因与处理 |
 |---|---|
-| 仓库首页右侧 **About** ⚙ | Description 填一句话；Website 留空；**Topics** 加：`windows` `tray-icon` `hid` `battery` `bluetooth` `dotnet-framework` `winforms` |
-| **Settings → General → Default branch** | 确认是 `main` |
-| **Actions** 标签页 | 第一次 push 会自动跑 `build` 工作流；如果提示要授权，点 `I understand my workflows, go ahead and enable them` |
-| **Settings → Code security** | 可开启 Dependabot alerts（本项目无依赖，基本用不上） |
+| `git push` 弹登录框或认证失败 | 本机用 Git Credential Manager（`credential.helper=manager`），按弹窗登录 GitHub 即可；也可用带 `repo` 权限的 PAT。**不要把令牌写进仓库或 URL** |
+| `push` 被拒（non-fast-forward） | 远端有新提交：先 `git pull --rebase origin main`，解决后再推；**不要** `push --force` 到 `main` |
+| `warning: LF will be replaced by CRLF` | Windows 换行提示，不影响构建与发布 |
+| `fatal: tag 'v1.6.0' already exists` | 本地已有同名 tag：`git tag -d v1.6.0` 后重打（仅限未推送的 tag） |
+| `tag ... already exists`（远端） | 说明该标签已推过：内容没变就不必动；真要重发得先删远端标签（§4），或直接发下一个补丁版本号 |
+| tag 推上去了但没出 Release | 看 Actions：① 标签是否 `v*` 开头；② `release` 任务日志哪一步失败（多为 `pack.ps1` / `release-notes.ps1` 报错或权限问题）；③ 仓库 Settings → Actions 是否允许工作流运行。修好后重跑该运行（幂等） |
+| Release 说明为空或错位 | `CHANGELOG.md` 顶部标题不是 `## x.y.z ...` 格式，或 `tools\release-notes.ps1` 被存成了无 BOM 的 UTF-8（中文注释吞行）。本地 `tools\release-notes.ps1 -Version vX.Y.Z` 预览确认 |
+| `git fetch` 报 `would clobber existing tag`（`v1.4.0`） | 本地与远端历史 tag 同名不同指向；忽略即可，发布只推单个新 tag（见 §1 注意） |
+| 本机提示 `gh : 无法将“gh”项识别为 cmdlet` | 本机没装 GitHub CLI，不影响发布：自动发布用的是 GitHub runner 自带的 `gh`；手动步骤用网页即可 |
+| 想改仓库简介 / 主页 | 仓库 Settings → Description / Website / Topics（例如 `wireless battery tray windows logitech mchose xinput csharp`），与代码发布无关 |
 
----
+## 6. 这次（v1.6.0）的命令速查
 
-## 7. 日常改动怎么发（以后用）
+```
+git status                                              # 应是 40+ 个已改/新增文件，无 bin/ dist/ settings.ini
+powershell -ExecutionPolicy Bypass -File build.ps1 -Clean -Strict
+powershell -ExecutionPolicy Bypass -File tests\run-tests.ps1
+powershell -ExecutionPolicy Bypass -File tools\release-notes.ps1 -Version v1.6.0
 
-```bash
-cd "/c/Users/ZX/WorkBuddy/无线设备电量"
-git status                 # 看改了哪些文件
-git add -A                 # 全部加入暂存
-git commit -m "fix: 一句话说明"
-git push                   # 推到 main
+git add -A
+git commit -m "feat: v1.6.0 提醒/事件/托盘汇总/设备类型自选/曲线库扩容等（第 2、3 批）"
+git push origin main
+git tag -a v1.6.0 -m "1.6.0：低电量与事件提醒、托盘汇总、XInput、设备类型自选、GPW 参数说明"
+git push origin v1.6.0
 ```
 
-改了界面/行为要顺带更新 `CHANGELOG.md` 和 `README.md`——这是本项目一直以来的规矩
-（见 `docs/02-决策记录.md` 的 D12）。
-
----
-
-## 8. 最容易踩的 5 个坑
-
-1. **把 `settings.ini` 提交上去**：里面有你的设备名和电量历史。`.gitignore` 已经排除，
-   但如果曾经 `git add -f` 过，需要 `git rm --cached bin/settings.ini`。
-2. **把 `bin/` 提交上去**：`.gitignore` 已忽略整个目录。构建产物请走 Release。
-3. **中文文件名在网页上显示成 `\344\275\277...`**：这是 `git ls-files` 的转义显示，网页上是正常的。
-   想让命令行也正常：`git config --global core.quotepath false`。
-4. **满屏 `LF will be replaced by CRLF` 警告**：Windows 换行提示，不影响使用。
-   `.gitattributes` 已固定策略，忽略即可。
-5. **改了文件但网页没更新**：先 `git push` 成功再刷新；GitHub 有几十秒缓存。
-
----
-
-## 9. 回滚（万一推错了）
-
-```bash
-git log --oneline            # 找到要回的提交
-git revert <提交号>           # 生成一个"反向提交"，安全，不破坏历史
-git push
-```
-
-不要用 `git reset --hard` + `push --force` 去改已经公开的历史——除非你确定没有别人在用。
-
----
-
-## 10. 检查清单（发布前逐条打勾）
-
-- [ ] `git status` 干净（没有未提交改动）
-- [ ] `build.ps1 -Clean -Strict` 输出 `Build OK` 且零警告
-- [ ] `tests/run-tests.ps1` 输出 `ALL PASS`
-- [ ] `git ls-files | grep -i settings.ini` 为空
-- [ ] `git ls-files | grep "^bin/"` 为空
-- [ ] 仓库页面能看到 `LICENSE`、`README.md`、`CHANGELOG.md`
-- [ ] Release 里 zip 能下载、解压后双击 `解除锁定并启动.bat` 能跑起来
+推完标签后到 Actions 看 `release` 任务绿灯，再到 Releases 确认 `v1.6.0` 的 zip 与 SHA256；需要的话把 zip 解压覆盖到自己的常用目录即可。

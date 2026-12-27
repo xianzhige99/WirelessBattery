@@ -98,7 +98,7 @@ namespace WirelessBattery
             _hours.Dock = DockStyle.Fill;
             _hours.Margin = new Padding(0, 5, 0, 5);
             _hours.TextAlign = HorizontalAlignment.Right;
-            _hours.Font = new Font("Consolas", 9.5f);
+            _hours.Font = Ui.Mono(9.5f, FontStyle.Regular);
             _hours.ValueChanged += delegate { RefreshWeights(); };
             table.Controls.Add(_hours, 1, 1);
             Label hourUnit = UnitLabel("小时");
@@ -115,7 +115,7 @@ namespace WirelessBattery
             _stages.ScrollBars = ScrollBars.Vertical;
             _stages.Dock = DockStyle.Fill;
             _stages.Margin = new Padding(0, 2, 0, 4);
-            _stages.Font = new Font("Consolas", 10f);
+            _stages.Font = Ui.Mono(10f, FontStyle.Regular);
             _stages.TextChanged += delegate { RefreshCurrent(); };
             table.Controls.Add(_stages, 0, 3);
             table.SetColumnSpan(_stages, 4);
@@ -169,7 +169,7 @@ namespace WirelessBattery
                 box.Dock = DockStyle.Fill;
                 box.Margin = new Padding(0, 3, 0, 3);
                 box.TextAlign = HorizontalAlignment.Right;
-                box.Font = new Font("Consolas", 9.5f);
+                box.Font = Ui.Mono(9.5f, FontStyle.Regular);
                 box.ValueChanged += delegate { RefreshWeights(); };
                 _weights[i] = box;
                 table.Controls.Add(box, 1, row);
@@ -179,7 +179,7 @@ namespace WirelessBattery
                 share.Dock = DockStyle.Fill;
                 share.Margin = new Padding(0);
                 share.ForeColor = Ui.Text;
-                share.Font = new Font("Consolas", 9.5f);
+                share.Font = Ui.Mono(9.5f, FontStyle.Regular);
                 _shareLabels[i] = share;
                 table.Controls.Add(share, 2, row);
 
@@ -188,7 +188,7 @@ namespace WirelessBattery
                 hours.Dock = DockStyle.Fill;
                 hours.Margin = new Padding(0, 0, 6, 0);
                 hours.ForeColor = Ui.Muted;
-                hours.Font = new Font("Consolas", 9.5f);
+                hours.Font = Ui.Mono(9.5f, FontStyle.Regular);
                 _hourLabels[i] = hours;
                 table.Controls.Add(hours, 3, row);
             }

@@ -29,6 +29,7 @@ namespace WirelessBattery
             if (string.IsNullOrEmpty(id)) return "未知";
             if (string.Equals(id, "MCHOSE", StringComparison.OrdinalIgnoreCase)) return "鼠标";
             if (string.Equals(id, "K02BS", StringComparison.OrdinalIgnoreCase)) return "耳机";
+            if (id.StartsWith("XINPUT:", StringComparison.OrdinalIgnoreCase)) return "手柄";
             if (id.StartsWith("BT:", StringComparison.OrdinalIgnoreCase)) return "蓝牙";
             if (id.StartsWith("046D", StringComparison.OrdinalIgnoreCase)) return "罗技外设";
             return "未知";

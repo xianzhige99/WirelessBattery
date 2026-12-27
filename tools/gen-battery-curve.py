@@ -27,7 +27,9 @@ import sys
 import urllib.request
 
 BASE = "https://ghub.logitechg.com.cn"
-# 只收录带放电曲线的型号；顺序即生成顺序
+# 只收录带放电曲线的型号；顺序即生成顺序。
+# PID 用 0x40xx（LIGHTSPEED / 接收器配对时 HID++ 0x0003 回报的那一档）；
+# 蓝牙直连的 0xc0xx / 0xb3xx 不在表里——查不到就回落通用曲线，不影响使用。
 TARGET_PIDS = [
     ("4079", "PRO Wireless"),
     ("407f", "G502 LIGHTSPEED"),
@@ -35,6 +37,25 @@ TARGET_PIDS = [
     ("4067", "G903"),            # 旧文档记作 4053，G HUB 现用 4067
     ("4087", "G903 LIGHTSPEED"),
     ("4070", "G703"),
+    # ---- v1.6.0 扩充：近几代无线鼠标 ----
+    ("409f", "G502 X LIGHTSPEED"),
+    ("4099", "G502 X PLUS"),
+    ("409d", "G705"),
+    ("4093", "PRO X SUPERLIGHT"),
+    ("40a8", "PRO 2 LIGHTSPEED"),
+    ("40a9", "PRO X SUPERLIGHT 2"),
+    ("40b8", "PRO X SUPERLIGHT 2 DEX"),
+    ("40b7", "PRO X SUPERLIGHT 2c"),
+    ("40bc", "G304 X LIGHTSPEED"),
+    ("405d", "G403"),
+    # ---- v1.6.0 扩充：LIGHTSPEED 无线键盘 ----
+    ("40b5", "G915 X LIGHTSPEED"),
+    ("40b6", "G915 X LIGHTSPEED TKL"),
+    ("40a2", "G715"),
+    ("40b4", "G515 LIGHTSPEED TKL"),
+    ("40b9", "G517 LIGHTSPEED TKL"),
+    ("40af", "PRO X 60"),
+    ("40b0", "PRO X TKL"),
 ]
 MAX_ERR = 0.4          # 抽稀允许的最大 SoC 误差（百分点）
 

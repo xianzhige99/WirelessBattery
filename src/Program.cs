@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -50,6 +51,12 @@ namespace WirelessBattery
             if (once)
             {
                 RunOnce();
+                return;
+            }
+            // F21a：--json 输出单行 JSON（scan.json + 标准输出），供脚本 / 桌面组件读取；不开界面。
+            if (HasArg(args, "--json"))
+            {
+                RunJson();
                 return;
             }
 
@@ -218,13 +225,35 @@ namespace WirelessBattery
             catch { }
         }
 
+        /// <summary>
+        /// --once：独立扫一轮并把 scan.txt 写到 exe 同目录（诊断/验收用，不开界面、不弹任何东西）。
+        /// </summary>
         private static void RunOnce()
         {
-            List<string> logs = new List<string>();
             AppSettings settings = AppSettings.Load();
+            string text = BuildScanReport(settings);
+            WriteScanReport(text);
+        }
+
+        /// <summary>
+        /// 用一份新的服务扫一轮并拼成 scan.txt 文本。只给 --once 用（进程随即退出）；
+        /// 设置页「导出诊断」复用运行中的服务与 ComposeScanReport，不另开句柄。
+        /// </summary>
+        internal static string BuildScanReport(AppSettings settings)
+        {
+            List<string> logs = new List<string>();
             BatteryService service = new BatteryService(settings);
             service.Log = delegate (string s) { logs.Add(s); };
-            ScanResult result = service.Scan();
+            ScanResult result;
+            try { result = service.Scan(); }
+            finally { try { service.StopLinkMonitor(); } catch { } }
+            return ComposeScanReport(result, logs);
+        }
+
+        /// <summary>把扫描结果与采集到的日志拼成可读文本：--once 与设置页「导出诊断」共用同一格式。</summary>
+        internal static string ComposeScanReport(ScanResult result, List<string> logs)
+        {
+            if (logs == null) logs = new List<string>();
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("SCAN " + result.Time.ToString("yyyy-MM-dd HH:mm:ss"));
             sb.AppendLine("INTERFACES " + result.Interfaces.Count);
@@ -248,7 +277,110 @@ namespace WirelessBattery
             catch (Exception ex) { sb.AppendLine("BT error " + ex.Message); }
             sb.AppendLine("LOG");
             for (int i = 0; i < logs.Count; i++) sb.AppendLine(logs[i]);
-            File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "scan.txt"), sb.ToString(), Encoding.UTF8);
+            return sb.ToString();
+        }
+
+        /// <summary>--json：扫一轮把卡片输出为单行 JSON（写 exe 同目录 scan.json，并尽力写到标准输出供管道使用）。</summary>
+        private static void RunJson()
+        {
+            AppSettings settings = AppSettings.Load();
+            BatteryService service = new BatteryService(settings);
+            ScanResult result;
+            try { result = service.Scan(); }
+            finally { try { service.StopLinkMonitor(); } catch { } }
+            string json = ComposeScanJson(result);
+            try { File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "scan.json"), json, new UTF8Encoding(false)); } catch { }
+            try
+            {
+                // GUI 子系统进程没有控制台时 Console.Out 会按系统代码页转码（中文变 ?）；
+                // 这里直接往标准输出句柄写 UTF-8 字节，配合 `WirelessBattery.exe --json > out.json` 管道使用。
+                byte[] bytes = new UTF8Encoding(false).GetBytes(json);
+                using (Stream stdout = Console.OpenStandardOutput())
+                {
+                    stdout.Write(bytes, 0, bytes.Length);
+                    stdout.Flush();
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 把扫描结果拼成单行 JSON（F21a，供脚本 / 桌面小组件读取）。纯函数、固定键序、不依赖序列化库。
+        /// 字段：time / interfaces / pendingDisconnect / cards[{key,title,mode,connected,hasLevel,level,levelText,charging,estimated,invalid,status,hint,detail}]。
+        /// </summary>
+        internal static string ComposeScanJson(ScanResult result)
+        {
+            if (result == null) return "{}";
+            StringBuilder sb = new StringBuilder();
+            sb.Append("{");
+            sb.Append("\"time\":\"").Append(JsonEscape(result.Time.ToString("yyyy-MM-dd HH:mm:ss"))).Append("\",");
+            sb.Append("\"interfaces\":").Append(result.Interfaces.Count.ToString(CultureInfo.InvariantCulture)).Append(",");
+            sb.Append("\"pendingDisconnect\":").Append(result.PendingDisconnect ? "true" : "false").Append(",");
+            sb.Append("\"cards\":[");
+            bool first = true;
+            for (int i = 0; i < result.Cards.Count; i++)
+            {
+                DeviceCardModel c = result.Cards[i];
+                if (c == null) continue;
+                if (!first) sb.Append(",");
+                first = false;
+                sb.Append("{");
+                sb.Append("\"key\":\"").Append(JsonEscape(c.DeviceKey)).Append("\",");
+                sb.Append("\"title\":\"").Append(JsonEscape(c.Title)).Append("\",");
+                sb.Append("\"mode\":\"").Append(JsonEscape(c.Mode)).Append("\",");
+                sb.Append("\"connected\":").Append(c.Connected ? "true" : "false").Append(",");
+                sb.Append("\"hasLevel\":").Append(c.HasLevel ? "true" : "false").Append(",");
+                sb.Append("\"level\":");
+                if (c.HasLevel && c.Level.HasValue) sb.Append(c.Level.Value.ToString(CultureInfo.InvariantCulture));
+                else sb.Append("null");
+                sb.Append(",\"levelText\":\"").Append(JsonEscape(c.LevelText)).Append("\",");
+                sb.Append("\"charging\":").Append(c.Charging ? "true" : "false").Append(",");
+                sb.Append("\"estimated\":").Append(c.IsEstimated ? "true" : "false").Append(",");
+                sb.Append("\"invalid\":").Append(c.EstimateInvalid ? "true" : "false").Append(",");
+                sb.Append("\"status\":\"").Append(JsonEscape(string.IsNullOrEmpty(c.StatusLine) ? c.StatusText : c.StatusLine)).Append("\",");
+                sb.Append("\"hint\":\"").Append(JsonEscape(c.EstimateHint)).Append("\",");
+                sb.Append("\"detail\":\"").Append(JsonEscape(c.Detail)).Append("\"");
+                sb.Append("}");
+            }
+            sb.Append("]}");
+            return sb.ToString();
+        }
+
+        /// <summary>JSON 字符串转义：引号、反斜杠、换行/回车/制表，其余控制字符转 \uXXXX。null 视为空串。</summary>
+        internal static string JsonEscape(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            StringBuilder sb = new StringBuilder(s.Length + 8);
+            for (int i = 0; i < s.Length; i++)
+            {
+                char ch = s[i];
+                if (ch == '"') sb.Append("\\\"");
+                else if (ch == '\\') sb.Append("\\\\");
+                else if (ch == '\n') sb.Append("\\n");
+                else if (ch == '\r') sb.Append("\\r");
+                else if (ch == '\t') sb.Append("\\t");
+                else if (ch < ' ') sb.Append("\\u").Append(((int)ch).ToString("x4", CultureInfo.InvariantCulture));
+                else sb.Append(ch);
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// 写 scan.txt：优先 exe 同目录（便携布局，--once 的老位置），不可写（如装在 Program Files）时退回临时目录。
+        /// 只在 --once 或用户点「导出诊断」时调用，不是行为日志。
+        /// </summary>
+        internal static string WriteScanReport(string text)
+        {
+            string path = Path.Combine(Application.StartupPath, "scan.txt");
+            try
+            {
+                File.WriteAllText(path, text, Encoding.UTF8);
+                return path;
+            }
+            catch { }
+            path = Path.Combine(Path.GetTempPath(), "WirelessBattery-scan.txt");
+            File.WriteAllText(path, text, Encoding.UTF8);
+            return path;
         }
     }
 }

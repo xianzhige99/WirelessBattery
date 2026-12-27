@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.Windows.Forms;
 
 namespace WirelessBattery
@@ -14,10 +16,43 @@ namespace WirelessBattery
         public static readonly Color Line = Color.FromArgb(234, 236, 240);
         public static readonly Color Accent = Color.FromArgb(79, 70, 229);
 
+        // F25：字体按 (字号, 字形) 缓存复用——全项目字号种类有限，不再每建一个标签/卡片就 new Font。
+        // 返回的是共享实例：调用方**不得 Dispose**（WinForms 控件也不会释放外部赋进去的 Font）。
+        private static readonly Dictionary<string, Font> FontCache = new Dictionary<string, Font>();
+
         public static Font Font(float size, FontStyle style)
         {
-            try { return new Font("Microsoft YaHei UI", size, style); }
-            catch { return new Font("Microsoft YaHei", size, style); }
+            string key = "ui|" + size.ToString("0.###", CultureInfo.InvariantCulture) + "|" + ((int)style).ToString();
+            lock (FontCache)
+            {
+                Font cached;
+                if (FontCache.TryGetValue(key, out cached)) return cached;
+                Font created;
+                try { created = new Font("Microsoft YaHei UI", size, style); }
+                catch { created = new Font("Microsoft YaHei", size, style); }
+                FontCache[key] = created;
+                return created;
+            }
+        }
+
+        /// <summary>等宽字体（Consolas，数字输入框/权重列用），同样缓存共享、调用方不得 Dispose。</summary>
+        public static Font Mono(float size, FontStyle style)
+        {
+            string key = "mono|" + size.ToString("0.###", CultureInfo.InvariantCulture) + "|" + ((int)style).ToString();
+            lock (FontCache)
+            {
+                Font cached;
+                if (FontCache.TryGetValue(key, out cached)) return cached;
+                Font created = new Font("Consolas", size, style);
+                FontCache[key] = created;
+                return created;
+            }
+        }
+
+        /// <summary>自检用：当前缓存条目数。</summary>
+        internal static int FontCacheCount
+        {
+            get { lock (FontCache) { return FontCache.Count; } }
         }
 
         public static GraphicsPath Round(Rectangle r, int radius)
@@ -211,6 +246,7 @@ namespace WirelessBattery
 
     public class BatteryIcon : Control
     {
+        private static readonly Font QuestionFont = new Font("Segoe UI", 8f, FontStyle.Bold);
         private int? _level;
         private bool _charging;
         public Color Color = Ui.Accent;
@@ -262,13 +298,13 @@ namespace WirelessBattery
             }
             else
             {
-                using (Font f = new Font("Segoe UI", 8f, FontStyle.Bold))
+                // 问号字体做成静态共享实例：旧写法每次 OnPaint 都 new Font（未画电量时每次重绘都建一个 GDI 对象）。
                 using (SolidBrush b = new SolidBrush(Ui.Muted))
                 {
                     StringFormat sf = new StringFormat();
                     sf.Alignment = StringAlignment.Center;
                     sf.LineAlignment = StringAlignment.Center;
-                    e.Graphics.DrawString("?", f, b, body, sf);
+                    e.Graphics.DrawString("?", QuestionFont, b, body, sf);
                 }
             }
 

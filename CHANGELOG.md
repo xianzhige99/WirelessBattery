@@ -3,6 +3,102 @@
 格式：`版本 / 日期` → 新增 / 变更 / 修复 / 已知限制。
 版本号以 `src/AssemblyInfo.cs` 为唯一真源，`build.ps1 -Version x.y.z` 会自动写回。
 
+## 1.6.0 · 2026-12-27
+
+第 2 批「体验与兼容打磨」：按设备提醒阈值/静音（F9）→ 充电/断开事件提醒（F3）→ 托盘悬停全设备汇总（F5）→ 标准 HID 充电位（F17）→ XInput 手柄四档估算（F18）→ 罗技曲线库扩容（F16）。仍为事件驱动、零新线程/零新常驻定时器。**高 DPI 适配（F12）未在本批动代码**（需真机 125%/150% 截图对比后再改，见 `docs/00-交接.md` §8）。
+
+### 新增
+
+- **F9 每设备低电量提醒阈值 / 静音**：
+  - 设置 → 低电量提醒 → 「按设备…」小窗（`src/DeviceAlertForm.cs`）：每台设备可选 跟随默认 / 静音 / 35%…5% 起始档位；
+  - 规则（`LowBatteryAlert.Evaluate(level, state, threshold, out newState)`）：阈值 T 起每 5% 一档（T=20 → 20/15/10/5），回到 T+5% 以上重新上膛，T 与 T+5 之间不提醒也不上膛；
+  - 存 `Alert.<型号键>.Threshold`（0=静音，5..35 的 5 的倍数；非法值/非法键读入时忽略；写盘按 `SyncRoot` 加锁）。
+- **F3 充电开始 / 充电结束 / 设备断开 事件提醒（默认关）**：
+  - 设置页新勾选「充电开始 / 充电结束 / 设备断开时也提醒」（`NotifyDeviceEvents=1|0`，默认 0）；
+  - 纯判定 `DeviceEventRules.Transition/NextState`：首次观察只记录不提醒；断开优先；断开后充电态重置为未知（重连不误报「开始充电」）；
+  - 只在「系统通知」档位弹气泡且遵守全屏自动静默；事件为瞬时事件，静默/非通知档直接丢弃不补发；
+  - XInput 手柄掉线后卡片直接消失，按「上次已连接、这次卡片里没有」补发一次「设备已断开」；
+  - 状态存 `Runtime.<键>.EvChg / EvConn`（-1 未知 / 0 否 / 1 是）。
+- **F5 托盘悬停全设备汇总**：主图标 tooltip 改为列出全部有电量设备并按电量升序（最先该充电的在前）；超过 63 字符用「共N台」收尾，单台放不下截断加「…」。纯函数 `TrayManager.FormatTraySummary`。
+- **F17 标准 HID 充电位**：`HidNative.ValueCap` 新增 `IsChargingUsage / IsDischargingUsage / IsNotChargingUsage / IsChargeStateUsage`；`GenericBatteryReader` 读完 Battery Strength 后顺带读 `0x85` 页充电位（Feature 优先复用同报文，Input 在已读报文里找），`InterpretChargeFlags` 三态换算（Charging=1 → 充电中；Discharging=1 → 放电中；其余未知）。**修正**：`0x85` 页充电状态位不再被当成「电量百分比字段」。
+- **F18 XInput 手柄（四档估算）**：新增 `src/XInputReader.cs`（`xinput1_4.dll!XInputGetBatteryInformation`，四个槽位各查一次，缺 dll 不抛异常）；ALKALINE / NIMH 槽位出卡片，档位映射 5% / 25% / 60% / 100%，`IsEstimated` + 卡片标注「四档电量（估算）」；键 `XINPUT:1..4`、标题「游戏手柄 N 号位」、类别「手柄」；`DeviceMode.XInput` 枚举项 + `TrayColors.Gamepad`（紫）与 `IsGamepad`；启动缓存卡 / 占位逻辑 / 设置勾选列表 / 重命名全部兼容；写入 runtime 的 Connected 与 LastLevel。
+- **F16 罗技曲线库扩容（部分）**：`tools/gen-battery-curve.py` 候选 PID 6 → 23（补 G502 X、G502 X PLUS、G705、PRO X SUPERLIGHT / 2 / 2 DEX / 2c、PRO 2、G304 X、G403、G915 X / TKL、G715、G515 / G517 LIGHTSPEED TKL、PRO X 60 / TKL）；实跑后只有 **G403（0x405D）** 有 G HUB 放电曲线并入表（6 → **7** 个型号），其余 16 个新世代型号 G HUB 只发 `powermodel` 功耗模型、被生成器自动跳过（回落通用曲线）。
+
+- **设备类型由用户自选**（卡片右下角「类型」→ 新 `src/DeviceTypeForm.cs`、`src/DeviceType.cs`）：
+  - 每台设备可选 **自动识别（默认）/ 鼠标 / 耳机 / 手柄 / 键盘 / 其他**，只影响卡片主题色与托盘图标颜色，**不影响读数、协议与估算**；
+  - 卡片新增「类型」链接（重命名 ← 类型 ← 电压/显示设置 ← 阶梯设置，`rightArea` 仍放得下，实测无重叠）；`DeviceCardModel.Kind`；
+  - **自动识别**沿用原规则（手柄紫 → 耳机蓝 → 其余鼠标绿；蓝牙非耳机为靛蓝）；**显式选定**后卡片主题色与托盘颜色始终按所选类型：
+    鼠标绿 `#12B76A`、耳机蓝 `#2E90FA`、手柄紫 `#8B5CF6`、**键盘青 `#0D9488`、其他靛蓝 `#4F46E5`**（托盘 `TrayColors.Keyboard/Other` 同色系）；
+  - 状态色优先于类型色：低电红 / 充电黄 / 无电量灰 / 琥珀告警不会被类型覆盖（`TrayColors.For` 与 `AppSettings.ApplyDeviceType` 两处都只换「正常态 = 强调色等于主题色」的情况）；
+  - 生效点：`ScanCore` 末尾对全部卡片 `ApplyDeviceType`、占位卡/启动缓存卡同样应用；保存后 `Refresh()` 立即重扫重画；
+  - 配置：`Device.<型号键>.Type = mouse|headset|gamepad|keyboard|other`（缺键/auto/坏值 = 自动识别，旧配置无迁移）。
+
+- **GPW 电压设置窗：五个滤波/换算参数下方各加一行说明**（`src/GpwSettingsForm.cs`）：
+  - 红框内 中段偏移 / 中值窗口 / EMA α / 滞回死区 / 回升容差 每项下面新增一行灰色说明：先讲清楚这个参数是什么，再写「调高（调大）会怎样、调低（调小）会怎样」并标出默认值（默认 0 / 3 / 0.25 / 2 / 50）；
+  - 「滞回死区」「回升容差」右侧的长句提示（原「变化小于它不刷新显示」「放电时回升不足它不让数字上涨」）改为校验范围 `0~20` / `0~500`，原含义并入下方说明，不再贴到右边缘；
+  - 顺带把布局改为按实际模式动态建行：设备曲线模式只建「显示灵敏度」一套控件（不再先建后藏 + HideRow），窗口 560×240；通用模式 560×664 放得下全部说明，行距统一（每项说明两行）。
+
+### 顺手项（第 3 批里可无硬件验证的部分，同属 1.6.0）
+
+- **F25 字体缓存**：`Ui.Font(size, style)` 按（字号, 字形）缓存复用共享 `Font` 实例；`DeviceCard` 不再 `Dispose` 共享字体（只清引用）。全项目不再每建一个标签/卡片就 `new Font`，GDI 对象不再靠终句柄回收。
+  - 全量审查时补齐：`Ui.Mono(size, style)`（Consolas 缓存）替换 `EstimateSettingsForm` 5 处、`GpwSettingsForm` 1 处按行 `new Font`；`BatteryIcon` 无电量时的「?」字体由「每次重绘 new Font」改为静态共享 `QuestionFont`。
+- **全量审查修补（UI/文案）**：设置页「按设备…」按钮 margin 4→5 与左侧下拉框同高同中心（bounds 实测 ComboBox Y=163/H=25 与 RoundButton Y=163/H=26，中心差 0.5px）；`DeviceAlertForm` 顶部说明文案顺句（「回到 档位+5% 以上」→「电量回到「所选档位 + 5%」以上后重新生效」、「上一页」→「设置页」）。
+- **F21a `--json`**：独立诊断扫描，输出单行 JSON（写 exe 同目录 `scan.json`，并把同一份 UTF-8 字节写到标准输出供 `> out.json` 管道使用）；字段 `time / interfaces / pendingDisconnect / cards[{key,title,mode,connected,hasLevel,level,levelText,charging,estimated,invalid,status,hint,detail}]`；`Program.ComposeScanJson / JsonEscape` 纯函数可单测。
+  - 踩坑：GUI 子系统进程没有控制台时 `Console.Out` 会按系统代码页转码（中文变 `?`），且设置 `Console.OutputEncoding` 可能直接抛异常——改为 `Console.OpenStandardOutput()` 直接写 UTF-8 字节（实测 stdout 与 `scan.json` 字节一致）。
+- **F13 托盘右键菜单跟随系统深色**（只做托盘菜单；主窗体保持浅色）：新 `src/SystemTheme.cs`——`AppsUseLightTheme=0` 判深色（读不到按浅色），`DarkMenuRenderer` + `DarkMenuColorTable`；`menu.Opening` 每次重新判定，系统切换主题无需重启。
+- **F23 托盘菜单「打开发布页（检查更新）」**：交给系统默认浏览器打开 `AppSettings.ReleasesUrl`（Releases/latest），程序本身不发起任何网络请求。
+- **拆文件（第 3 批「按类拆文件」第一步）**：`BatteryReader.cs` 从 2362 行 → 1501 行；`MchoseReader / ActionsReader / JieliReader / GenericBatteryReader / LogitechReader` 各自独立成文件（纯搬移，零行为变化；`src/` 31 → 37 个 .cs）。`AppSettings.cs` 的进一步拆分留待后续。
+
+### 工程
+
+- 自检 219 → **359** 条（+140）：第 2 批 97 条（罗技曲线表、HID 充电位、托盘汇总、XInput 映射、每设备阈值、设备事件状态机）+ 顺手项 17 条（字体缓存共享、JsonEscape、`ComposeScanJson` 结构/转义/null 跳过、深色判定、发布页常量）+ 设备类型自选 26 条（文案/键↔枚举往返/颜色唯一性/显式覆盖主题与正常强调色、低电红/未知灰不被覆盖/托盘类型优先与状态色优先/配置往返/启动缓存卡/坏值忽略）。
+- 新配置键：`NotifyDeviceEvents`、`Alert.<键>.Threshold`、`Runtime.<键>.EvChg/EvConn`（旧配置缺省即默认）。
+- 真机冒烟：`--once`、`--json`、`--tray` 在 `%TEMP%` 副本运行正常，未触动 `bin\settings.ini`。
+- 文档整理（上传 GitHub 前）：新增 `docs/README.md` 文档索引；`docs/04-发布到GitHub.md` 按「仓库已存在 + CI 自动发布」重写为发版手册（删掉旧个人路径与过期的手动步骤）；`docs/00-交接.md` 对齐文件行数 / 型号数 / 规则表述并去掉个人工作区路径；`docs/01-现状梳理与优化建议.md` 顶部标注为历史快照；`docs/05` 补充「只推单个新 tag，不要 `git push --tags`」；README「参与开发」指向文档索引。
+- 已知未做：**F12 高 DPI 适配**、**F8 电量历史曲线**、**F11 首次运行向导**、**F15 颜色阈值可配**、**F19 完整声明式设备表**、**F20 新品牌 Reader**（需真机/抓包）；见 `docs/00-交接.md` §8。
+
+## 1.5.0 · 2026-12-27
+
+第 1 批「提醒 + 更聪明地刷新」：低电量提醒（35% 起每 5% 一档、三档提醒方式 + 全屏自动静默）→ 唤醒/解锁/插拔立即刷新 → 设置页导出诊断 → 托盘菜单增强。全部事件驱动，不新增常驻定时器或线程。
+
+### 新增
+
+- **F1 低电量提醒**（`src/LowBatteryAlert.cs`、`TrayContext.EvaluateLowAlerts`）：
+  - 档位 35 / 30 / 25 / 20 / 15 / 10 / 5：每降 5% 提醒一次，同一档只提醒一次；电量回到 40% 以上重新生效；已上膛时首次读到低电也立即提醒一次；36~39% 不提醒也不上膛（防抖动）；充电中不提醒并重新上膛；未连接、无读数、阶梯设置有误、电压异常不评估。
+  - **三档提醒方式**（设置 → 低电量提醒）：系统通知（默认，`NotifyIcon.ShowBalloonTip` 右下角系统气泡，不抢焦点、不绑点击动作）/ 仅托盘图标（不弹任何通知，靠图标变色与数字，静默记账）/ 关闭（不评估、不写状态）。
+  - **全屏自动静默**（默认开，`src/FullscreenDetector.cs`）：前台窗口完全盖满所在显示器（全屏游戏 / 全屏视频）时到档不弹通知，也不记账——退出全屏后的下一次刷新补发一条当前电量；最大化普通窗口不算全屏。
+  - 提醒状态存 `Runtime.<型号>.AlertStep`（0 = 已上膛，5..35 = 已提醒到的档位），重启不重复提醒；启动气泡「设备电量已在后台运行」同样遵守提醒方式与自动静默。
+- **F6 唤醒 / 解锁 / 插拔后立即刷新**：订阅 `SystemEvents.PowerModeChanged(Resume)` 与 `SessionSwitch(SessionUnlock)`，`WM_DEVICECHANGE` 的设备节点变化（原有清探测缓存）也接入；统一经 `PostQuickRefresh` 回界面线程、500ms 防抖后刷新一次。复用同一个一次性定时器（触发后自停），退出时反订阅。
+- **F10 设置页「导出诊断」**：左下角按钮，用运行中的服务同步扫一轮，生成与 `--once` 完全同格式的 `scan.txt`（优先 exe 同目录，不可写时退到 `%TEMP%\WirelessBattery-scan.txt`），并在资源管理器里选中该文件；正在刷新时提示稍后再试。`Program` 抽出 `BuildScanReport / ComposeScanReport / WriteScanReport` 供两条路径共用。
+- **F14 托盘只显示已连接的设备**：右键菜单勾选项，隐藏「未连接但保留最后电量」的图标（已连接但暂无电量、默认模式下的旧行为不变）；点击立即按当前卡片重画托盘，写入 `TrayOnlyConnected`。
+- **F24 托盘左键行为可选**：右键菜单「左键单击」子菜单（打开主界面 / 打开设置 / 立即刷新，勾选标记当前项），主图标与各设备图标左键/双击都遵循；写入 `TrayLeftClick`。
+- **新配置键**（旧配置缺省即默认值，旧版程序忽略未知行）：`AlertMode`、`AlertSilentFullscreen`、`TrayLeftClick`、`TrayOnlyConnected`、`Runtime.<键>.AlertStep`。
+
+### 工程
+
+- 自检 161 → **219** 条：低电量状态机（档位映射、40→0 逐 1% 提醒点恰为 35/30/25/20/15/10/5、同档不重复、回升 40 重新上膛、36~39 不提醒不上膛、首次低电立即提醒、越界/脏状态）、提醒方式×全屏静默矩阵、全屏矩形判定（含最大化普通窗口不算）、新配置键往返与坏值回落、托盘过滤规则。
+- 真机冒烟：`--once` 与 `--tray` 在 `%TEMP%` 副本中运行正常（exit 0 / 5 秒存活无 `crash.txt`），未触动用户 `bin\settings.ini`。
+
+## 1.4.5 · 2026-12-27
+
+第 0 批地基：修掉三处「不报错、但会慢慢坏掉」的隐患——扫描异常后监听线程停摆、配置写盘静默丢写、靠中文字符串判断状态；并让推标签自动出 Release。
+
+### 修复
+
+- **扫描中途抛异常后 GPW 被动监听永久停摆**：`BatteryService.Scan()` 原来在方法末尾才复位 `_scanActive`，一旦中途抛异常（`Settings.*`、蓝牙循环里的代码不在 `try` 内），它永远是 `true`——被动监听线程 `LinkLoop` 看到它就一直让路，`EndScan()` 不再清理过期缓存，挂起的 GPW 观测值也不落盘。现在扫描体包在 `try/finally` 里，收尾（`EndScan` → 启动延迟监听 → GPW 落盘 → 复位标记）各自 try/catch，异常时也一定执行。
+- **配置写盘可能静默丢写**：扫描线程会改 `Runtime / Estimates / DiscoveredKeys / EnabledDevices / Probes` 等字典，而写盘 `ConfigStore.BuildLines` 在锁**外**枚举它们（字典边写边读会抛异常，被 `catch { return false; }` 吞掉）；旧的 `Flush()` 还先把 `_dirty` 清零再写，写失败这次改动就永远丢了。现在：
+  - 所有字典读写走同一把 `AppSettings.SyncRoot`，`ProtocolRouter` 的探测缓存共用这把锁；
+  - `ConfigStore.Save` 先在锁内拍快照再落盘（写文件的 `WriteSync` 单独持有，两把锁不嵌套）；
+  - 挂起状态改成「变更版本号」：`SaveDeferred()` 每次 +1，写盘成功才推进已写版本，失败则下一轮 `Flush` 自动重试；
+  - 设置页的整批勾选改走 `SetDevicesEnabled`，不再直接改字典字段；扫描线程里的 GPW 换算/观测整段放进配置锁。
+- **状态判断不再比较中文字符串**：`ApplyMeasured` 原用 `detail == "罗技 HID++ 2.0"` 判「是不是罗技」（决定休眠不标未连接），徽标底色用 `IndexOf("双模")` 等对文案做匹配，K02BS 逻辑四处 `mode == "双模" / "蓝牙"`——改一个文案这些判断就静默失效。新增 `DeviceMode` 枚举（`src/DeviceMode.cs`）：卡片存 `ModeKind`、`Mode` 文案由枚举派生，罗技由调用方按设备类别显式传参，`BadgeBack` 按枚举取色。`Runtime.*.LastMode` 落盘格式不变（仍是中文），读回时解析为枚举。
+
+### 工程
+
+- 自检新增 37 条断言（共 **161** 条）：故障注入验证「扫描异常后 `_scanActive` 复位 + 清过期缓存 + 还能再次扫描」、写盘失败保持待写并可重试、并发读写压力（持续改字典 + 220 轮保存：不抛异常 / 不死锁 / 文件可解析 / 不残留 `.tmp`）、模式枚举往返与徽标配色映射、批量勾选不落盘。
+- **推标签自动发布**：`.github/workflows/build.yml` 新增 `release` 任务——推 `v*` 标签时自动 `tools/pack.ps1` 打 zip、`tools/release-notes.ps1` 从本文件摘出对应小节作发布说明并附 SHA256，再用 `gh release create` 上传 zip（已存在则 `edit` + `upload --clobber`）。v1.4.4「README 让下 zip、Release 里却只有一个裸 exe」的不一致不再出现。
+- 文档对齐事实：`docs/00-交接.md`（远端已同步、v1.4.4 已发布、自检条数）、`docs/02-决策记录.md`（新增 D19 配置锁与版本号 / D20 模式枚举）、`docs/03-回归清单.md`、`docs/04-发布到GitHub.md`（CI 自动发布）、`docs/05-版本与分支.md`。
+
 ## 1.4.4 · 2026-11-11
 
 修复「设置 5 / 10 分钟刷新，实际仍每 30 秒刷一次」。

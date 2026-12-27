@@ -45,6 +45,12 @@ namespace WirelessBattery
         public double LastDualHeldHours;
         // 取消勾选时记下暂停时刻；重新勾选时把这段时间补回 BtStageUtc，阶梯“已保持”从暂停处继续。
         public DateTime PausedUtc = DateTime.MinValue;
+        // 低电量提醒已提醒到的 5% 档位（0 = 已上膛；5..35 = 已提醒到该档）。规则见 LowBatteryAlert。
+        public int LowAlertStep;
+        // F3 设备事件（充电开始 / 充电结束 / 断开连接）通知：上次观察到的状态。
+        // -1 = 还没观察到（首次只记录、不提醒）；0 = 否；1 = 是。
+        public int EventCharging = -1;
+        public int EventConnected = -1;
     }
 
     public class EstimateConfig
@@ -125,14 +131,33 @@ namespace WirelessBattery
         private const string RunValue = "WirelessBattery";
         private const string TaskName = "WirelessBattery_AutoStart";
         private readonly string _path;
-        // 1 = 有未落盘的改动。运行时状态写得太频繁，改为合并写（见 SaveDeferred/Flush）。
-        private int _dirty;
+        // 配置字典的唯一互斥对象：扫描线程（ThreadPool）与界面线程都会读写 Estimates/Runtime/Probes 等，
+        // 而 ConfigStore 写盘时要枚举它们——统一在这一把锁里读写，杜绝“边写边枚举”。
+        // 约定：持有本锁时可以调 Save()/Flush()（锁可重入；写盘锁只在其内部获取），反向加锁不允许。
+        internal readonly object SyncRoot = new object();
+        // 变更版本号：SaveDeferred 每次 +1，落盘成功后把“已写版本”记为 _savedVersion。
+        // 用版本号而不是 0/1 标志：写盘期间新到的改动不会被误清，写盘失败也不会丢掉待写状态。
+        private int _changeVersion;
+        private int _savedVersion;
 
         public int IntervalSeconds = 60;
         public bool CloseToTray = true;
         public bool AutoStart;
         public bool AutoStartWanted = true;
         public bool NeedsAutoStartSetup;
+        // ---- 低电量提醒与托盘交互（v1.5.0）----
+        // 提醒方式三档：系统通知 / 仅托盘图标（不弹任何通知）/ 关闭。
+        public AlertMode LowAlertMode = AlertMode.Notify;
+        // 全屏应用（游戏/全屏视频）在前台时自动静默：到档也不弹通知，退出全屏后下一次刷新补发一条。
+        public bool LowAlertSilentFullscreen = true;
+        // 托盘图标左键单击（含双击）行为：打开主界面 / 打开设置 / 立即刷新。
+        public TrayClickAction TrayLeftClick = TrayClickAction.ShowMain;
+        // 托盘只显示已连接的设备（隐藏“未连接但保留了最后电量”的图标）。
+        public bool TrayOnlyConnected = false;
+        // F3：充电开始 / 充电结束 / 设备断开连接时也弹提醒（默认关；只在「系统通知」档位生效，且遵守全屏自动静默）。
+        public bool NotifyDeviceEvents = false;
+        // F9：每设备低电量提醒阈值覆盖。键 = 型号级键；值 0 = 该设备静音，5..35 = 从该 5% 档位起才提醒；缺键 = 跟随全局（35）。
+        public Dictionary<string, int> AlertThresholds = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, EstimateConfig> Estimates = new Dictionary<string, EstimateConfig>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, RuntimeState> Runtime = new Dictionary<string, RuntimeState>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, bool> EnabledDevices = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
@@ -149,6 +174,8 @@ namespace WirelessBattery
         public Dictionary<string, DateTime> DeviceLastSeen = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         // 自定义显示名（为空即用识别到的默认名；只影响显示，不参与设备识别）。
         public Dictionary<string, string> DeviceNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // 用户为设备显式选定的「类型」（鼠标/耳机/手柄/键盘/其他）。缺键 = Auto（沿用原有自动配色）。
+        public Dictionary<string, DeviceType> DeviceTypeOverrides = new Dictionary<string, DeviceType>(StringComparer.OrdinalIgnoreCase);
         // 本机指纹：settings.ini 是便携的，可能被拷到另一台电脑。
         // 记下写入时的机器；换机器后发现 LastSeen 是“别人的”，就清掉，避免冒出不属于本机的设备卡。
         public string MachineTag = "";
@@ -156,23 +183,107 @@ namespace WirelessBattery
         public GpwConfig Gpw = new GpwConfig();
 
         public static readonly string[] KnownDeviceKeys = new string[] { "MCHOSE", "K02BS" };
+        /// <summary>发布页地址（F23 托盘菜单「打开发布页」用；只交给系统浏览器打开，程序自身不发起任何网络请求）。</summary>
+        public const string ReleasesUrl = "https://github.com/xianzhige99/WirelessBattery/releases/latest";
         public static string DeviceTitle(string key)
         {
             if (string.Equals(key, "MCHOSE", StringComparison.OrdinalIgnoreCase)) return "MCHOSE A7 V2 Pro+";
             if (string.Equals(key, "K02BS", StringComparison.OrdinalIgnoreCase)) return "西伯利亚 K02BS";
+            if (key.StartsWith("XINPUT:", StringComparison.OrdinalIgnoreCase))
+            {
+                int n;
+                if (int.TryParse(key.Substring(7), out n) && n >= 1 && n <= 4) return "游戏手柄 " + n + " 号位";
+                return "游戏手柄";
+            }
             if (key.StartsWith("BT:", StringComparison.OrdinalIgnoreCase)) return "蓝牙 " + key.Substring(3);
             return key;
+        }
+
+        // ---------------- F9：每设备提醒阈值 / 静音 ----------------
+
+        /// <summary>每设备提醒阈值：null = 跟随全局默认（35）；0 = 该设备静音；5..35 = 从该 5% 档位起才提醒。</summary>
+        public int? GetAlertThreshold(string deviceKey)
+        {
+            if (string.IsNullOrEmpty(deviceKey)) return null;
+            lock (SyncRoot)
+            {
+                int v;
+                if (AlertThresholds.TryGetValue(deviceKey, out v)) return v;
+                return null;
+            }
+        }
+
+        /// <summary>写每设备阈值：null 删除（回到跟随全局）；0 = 静音；其余向下夹到 5 的倍数并限制在 5..35。</summary>
+        public void SetAlertThreshold(string deviceKey, int? value)
+        {
+            if (string.IsNullOrEmpty(deviceKey)) return;
+            lock (SyncRoot)
+            {
+                if (!value.HasValue)
+                {
+                    AlertThresholds.Remove(deviceKey);
+                    return;
+                }
+                int v = value.Value;
+                if (v <= 0) v = 0;
+                else if (v >= LowBatteryAlert.StartPercent) v = LowBatteryAlert.StartPercent;
+                else v = (v / LowBatteryAlert.StepPercent) * LowBatteryAlert.StepPercent;
+                AlertThresholds[deviceKey] = v;
+            }
         }
 
         /// <summary>设置页用的标题：有自定义名就用自定义名，否则用型号默认名。</summary>
         public string TitleOf(string key)
         {
-            if (key != null)
+            lock (SyncRoot)
             {
-                string custom;
-                if (DeviceNames.TryGetValue(key, out custom) && !string.IsNullOrEmpty(custom)) return custom;
+                if (key != null)
+                {
+                    string custom;
+                    if (DeviceNames.TryGetValue(key, out custom) && !string.IsNullOrEmpty(custom)) return custom;
+                }
+                return DeviceTitle(key);
             }
-            return DeviceTitle(key);
+        }
+
+        /// <summary>用户为该设备显式选定的类型；未选过返回 Auto（按原有规则自动判定配色）。</summary>
+        public DeviceType GetDeviceType(string deviceKey)
+        {
+            if (string.IsNullOrEmpty(deviceKey)) return DeviceType.Auto;
+            lock (SyncRoot)
+            {
+                DeviceType t;
+                if (DeviceTypeOverrides.TryGetValue(deviceKey, out t)) return t;
+                return DeviceType.Auto;
+            }
+        }
+
+        /// <summary>写设备类型；Auto 即删除条目（回到自动识别）。</summary>
+        public void SetDeviceType(string deviceKey, DeviceType type)
+        {
+            if (string.IsNullOrEmpty(deviceKey)) return;
+            lock (SyncRoot)
+            {
+                if (type == DeviceType.Auto) DeviceTypeOverrides.Remove(deviceKey);
+                else DeviceTypeOverrides[deviceKey] = type;
+            }
+        }
+
+        /// <summary>
+        /// 把用户显式选定的类型应用到卡片：Kind 总是记为所选值（Auto 表示沿用旧规则）；
+        /// 显式类型会覆盖卡片主题色，且只有强调色原本就等于主题色（正常态）时才一起换——
+        /// 低电红 / 无电量灰 / 充电黄 / 告警琥珀这些状态色不会被类型覆盖。
+        /// </summary>
+        public void ApplyDeviceType(DeviceCardModel card)
+        {
+            if (card == null) return;
+            DeviceType chosen = string.IsNullOrEmpty(card.DeviceKey) ? DeviceType.Auto : GetDeviceType(card.DeviceKey);
+            card.Kind = chosen;
+            Color theme;
+            if (!DeviceTypes.TryCardTheme(chosen, out theme)) return;
+            bool accentFollowsTheme = card.Accent.ToArgb() == card.ThemeColor.ToArgb();
+            if (accentFollowsTheme) card.Accent = theme;
+            card.ThemeColor = theme;
         }
 
         /// <summary>写自定义名；传空（或只剩空白/控制字符）即删除，回到识别到的默认名。</summary>
@@ -180,16 +291,22 @@ namespace WirelessBattery
         {
             if (key == null) return;
             string clean = ConfigStore.SanitizeName(name);
-            if (clean.Length == 0) DeviceNames.Remove(key);
-            else DeviceNames[key] = clean;
+            lock (SyncRoot)
+            {
+                if (clean.Length == 0) DeviceNames.Remove(key);
+                else DeviceNames[key] = clean;
+            }
         }
 
         public string GetDeviceName(string key)
         {
             if (key == null) return "";
-            string custom;
-            if (DeviceNames.TryGetValue(key, out custom)) return custom == null ? "" : custom;
-            return "";
+            lock (SyncRoot)
+            {
+                string custom;
+                if (DeviceNames.TryGetValue(key, out custom)) return custom == null ? "" : custom;
+                return "";
+            }
         }
 
         public AppSettings()
@@ -204,6 +321,13 @@ namespace WirelessBattery
             EnabledDevices["K02BS"] = true;
             DiscoveredKeys.Add("MCHOSE");
             DiscoveredKeys.Add("K02BS");
+        }
+
+        /// <summary>仅供自检/诊断：把配置读写指向指定路径，不碰 exe 同目录的 settings.ini。</summary>
+        internal AppSettings(string path)
+            : this()
+        {
+            _path = path;
         }
 
         public static AppSettings Load()
@@ -243,48 +367,57 @@ namespace WirelessBattery
         /// </summary>
         public DeviceState GetDeviceState(string deviceKey)
         {
-            DeviceState st = new DeviceState();
-            st.Id = deviceKey ?? "";
-            st.Title = TitleOf(st.Id);
-            st.Category = DeviceState.CategoryOf(st.Id);
-            st.Enabled = IsDeviceEnabled(st.Id);
-            bool flag;
-            st.ShowCard = DeviceShowCard.TryGetValue(st.Id, out flag) ? flag : st.Enabled;
-            st.ShowTray = DeviceShowTray.TryGetValue(st.Id, out flag) ? flag : st.Enabled;
-            int order;
-            st.Order = DeviceOrder.TryGetValue(st.Id, out order) ? order : OrderOf(st.Id);
-            DateTime seen;
-            st.LastSeenUtc = DeviceLastSeen.TryGetValue(st.Id, out seen) ? seen : DateTime.MinValue;
-            EstimateConfig cfg;
-            st.Estimate = Estimates.TryGetValue(st.Id, out cfg) ? cfg : null;
-            RuntimeState rt;
-            st.Runtime = Runtime.TryGetValue(st.Id, out rt) ? rt : null;
-            return st;
+            lock (SyncRoot)
+            {
+                DeviceState st = new DeviceState();
+                st.Id = deviceKey ?? "";
+                st.Title = TitleOf(st.Id);
+                st.Category = DeviceState.CategoryOf(st.Id);
+                st.Enabled = IsDeviceEnabled(st.Id);
+                bool flag;
+                st.ShowCard = DeviceShowCard.TryGetValue(st.Id, out flag) ? flag : st.Enabled;
+                st.ShowTray = DeviceShowTray.TryGetValue(st.Id, out flag) ? flag : st.Enabled;
+                int order;
+                st.Order = DeviceOrder.TryGetValue(st.Id, out order) ? order : OrderOf(st.Id);
+                DateTime seen;
+                st.LastSeenUtc = DeviceLastSeen.TryGetValue(st.Id, out seen) ? seen : DateTime.MinValue;
+                EstimateConfig cfg;
+                st.Estimate = Estimates.TryGetValue(st.Id, out cfg) ? cfg : null;
+                RuntimeState rt;
+                st.Runtime = Runtime.TryGetValue(st.Id, out rt) ? rt : null;
+                return st;
+            }
         }
 
         /// <summary>把状态里的显示开关与排序写回（启用状态与计时各有专用入口，不在此处改）。</summary>
         public void ApplyDeviceState(DeviceState st)
         {
             if (st == null || string.IsNullOrEmpty(st.Id)) return;
-            DeviceShowCard[st.Id] = st.ShowCard;
-            DeviceShowTray[st.Id] = st.ShowTray;
-            DeviceOrder[st.Id] = st.Order;
-            if (st.LastSeenUtc != DateTime.MinValue) DeviceLastSeen[st.Id] = st.LastSeenUtc;
+            lock (SyncRoot)
+            {
+                DeviceShowCard[st.Id] = st.ShowCard;
+                DeviceShowTray[st.Id] = st.ShowTray;
+                DeviceOrder[st.Id] = st.Order;
+                if (st.LastSeenUtc != DateTime.MinValue) DeviceLastSeen[st.Id] = st.LastSeenUtc;
+            }
         }
 
         /// <summary>枚举到该型号时更新“最后在线时间”（只改内存，随既有 Save 落盘，不额外增加写盘次数）。</summary>
         public void NoteSeen(string deviceKey)
         {
             if (string.IsNullOrEmpty(deviceKey)) return;
-            DeviceLastSeen[deviceKey] = DateTime.UtcNow;
+            lock (SyncRoot) { DeviceLastSeen[deviceKey] = DateTime.UtcNow; }
         }
 
         /// <summary>该型号最后一次被枚举到的时间（UTC）；从未见过返回 MinValue。</summary>
         public DateTime GetLastSeenUtc(string deviceKey)
         {
-            DateTime seen;
-            if (!string.IsNullOrEmpty(deviceKey) && DeviceLastSeen.TryGetValue(deviceKey, out seen)) return seen;
-            return DateTime.MinValue;
+            lock (SyncRoot)
+            {
+                DateTime seen;
+                if (!string.IsNullOrEmpty(deviceKey) && DeviceLastSeen.TryGetValue(deviceKey, out seen)) return seen;
+                return DateTime.MinValue;
+            }
         }
 
         /// <summary>本机指纹：取机器名的短哈希，不把明文机器名写进配置文件。</summary>
@@ -314,8 +447,12 @@ namespace WirelessBattery
             if (tag.Length == 0) return;
             if (string.Equals(MachineTag, tag, StringComparison.OrdinalIgnoreCase)) return;
 
-            bool hadSeen = DeviceLastSeen.Count > 0;
-            DeviceLastSeen.Clear();
+            bool hadSeen;
+            lock (SyncRoot)
+            {
+                hadSeen = DeviceLastSeen.Count > 0;
+                DeviceLastSeen.Clear();
+            }
             MachineTag = tag;
             SaveDeferred();
             if (hadSeen) Flush();
@@ -349,15 +486,18 @@ namespace WirelessBattery
 
         public GpwConfig GetGpwConfig()
         {
-            if (Gpw == null) Gpw = new GpwConfig();
-            return Gpw;
+            lock (SyncRoot)
+            {
+                if (Gpw == null) Gpw = new GpwConfig();
+                return Gpw;
+            }
         }
 
         /// <summary>写回校准参数：先校验，不合法直接拒绝（不保存、不修正）。</summary>
         public bool SetGpwConfig(GpwConfig cfg, out string reason)
         {
             if (!IsValidGpw(cfg, out reason)) return false;
-            Gpw = cfg;
+            lock (SyncRoot) { Gpw = cfg; }
             Save();
             return true;
         }
@@ -369,11 +509,15 @@ namespace WirelessBattery
             catch { }
         }
 
+        /// <summary>
+        /// 立即把当前内存状态落盘。版本号在拍快照“之前”取：之后才到的改动版本号更大，
+        /// 下一次 Flush/Save 会补写；写失败时不推进 _savedVersion，挂起的改动不会丢。
+        /// </summary>
         public void Save()
         {
+            int version = Interlocked.CompareExchange(ref _changeVersion, 0, 0);
             // 原子写、写锁、键名拼装都在 ConfigStore；这里保持“写失败不抛异常”的原有语义。
-            Interlocked.Exchange(ref _dirty, 0);
-            ConfigStore.Save(_path, this);
+            if (ConfigStore.Save(_path, this)) Interlocked.Exchange(ref _savedVersion, version);
         }
 
         /// <summary>
@@ -382,21 +526,29 @@ namespace WirelessBattery
         /// </summary>
         public void SaveDeferred()
         {
-            Interlocked.Exchange(ref _dirty, 1);
+            Interlocked.Increment(ref _changeVersion);
         }
 
-        /// <summary>把挂起的改动落盘；没有改动就什么都不做。由 TrayContext 的合并写定时器与 Exit 调用。</summary>
+        /// <summary>把挂起的改动落盘；没有改动就什么都不做。写盘失败时保留挂起状态，下一轮重试。</summary>
         public void Flush()
         {
-            if (Interlocked.Exchange(ref _dirty, 0) == 0) return;
-            try { ConfigStore.Save(_path, this); }
+            int version = Interlocked.CompareExchange(ref _changeVersion, 0, 0);
+            if (version == Interlocked.CompareExchange(ref _savedVersion, 0, 0)) return;
+            try
+            {
+                if (ConfigStore.Save(_path, this)) Interlocked.Exchange(ref _savedVersion, version);
+            }
             catch { }
         }
 
         /// <summary>是否有尚未落盘的改动（仅诊断用）。</summary>
         public bool HasPendingSave
         {
-            get { return Interlocked.CompareExchange(ref _dirty, 0, 0) != 0; }
+            get
+            {
+                return Interlocked.CompareExchange(ref _changeVersion, 0, 0)
+                    != Interlocked.CompareExchange(ref _savedVersion, 0, 0);
+            }
         }
         /// <summary>
         /// 把旧键上的估算/运行状态搬到新的型号级键。
@@ -408,34 +560,40 @@ namespace WirelessBattery
             if (string.Equals(fromKey, toKey, StringComparison.OrdinalIgnoreCase)) return;
             try
             {
-                EstimateConfig cfg;
-                if (!Estimates.ContainsKey(toKey) && Estimates.TryGetValue(fromKey, out cfg))
-                    Estimates[toKey] = cfg;
-                RuntimeState st;
-                if (!Runtime.ContainsKey(toKey) && Runtime.TryGetValue(fromKey, out st))
-                    Runtime[toKey] = st;
+                lock (SyncRoot)
+                {
+                    EstimateConfig cfg;
+                    if (!Estimates.ContainsKey(toKey) && Estimates.TryGetValue(fromKey, out cfg))
+                        Estimates[toKey] = cfg;
+                    RuntimeState st;
+                    if (!Runtime.ContainsKey(toKey) && Runtime.TryGetValue(fromKey, out st))
+                        Runtime[toKey] = st;
+                }
             }
             catch { }
         }
 
         public EstimateConfig GetEstimateConfig(string deviceKey)
         {
-            EstimateConfig cfg;
-            if (!Estimates.TryGetValue(deviceKey, out cfg))
+            lock (SyncRoot)
             {
-                cfg = new EstimateConfig();
-                cfg.Enabled = deviceKey.Equals("K02BS", StringComparison.OrdinalIgnoreCase);
-                cfg.FullHours = deviceKey.Equals("K02BS", StringComparison.OrdinalIgnoreCase) ? 163.0 : 100.0;
-                Estimates[deviceKey] = cfg;
+                EstimateConfig cfg;
+                if (!Estimates.TryGetValue(deviceKey, out cfg))
+                {
+                    cfg = new EstimateConfig();
+                    cfg.Enabled = deviceKey.Equals("K02BS", StringComparison.OrdinalIgnoreCase);
+                    cfg.FullHours = deviceKey.Equals("K02BS", StringComparison.OrdinalIgnoreCase) ? 163.0 : 100.0;
+                    Estimates[deviceKey] = cfg;
+                }
+                if (cfg.Stages == null || cfg.Stages.Count < 2)
+                    cfg.Stages = new List<int> { 100, 80, 60, 40, 20, 0 };
+                return cfg;
             }
-            if (cfg.Stages == null || cfg.Stages.Count < 2)
-                cfg.Stages = new List<int> { 100, 80, 60, 40, 20, 0 };
-            return cfg;
         }
 
         public void SetEstimateConfig(string deviceKey, EstimateConfig cfg)
         {
-            Estimates[deviceKey] = cfg;
+            lock (SyncRoot) { Estimates[deviceKey] = cfg; }
             Save();
         }
 
@@ -623,35 +781,44 @@ namespace WirelessBattery
 
         public RuntimeState GetRuntime(string deviceKey)
         {
-            RuntimeState st;
-            if (!Runtime.TryGetValue(deviceKey, out st))
+            lock (SyncRoot)
             {
-                st = new RuntimeState();
-                Runtime[deviceKey] = st;
+                RuntimeState st;
+                if (!Runtime.TryGetValue(deviceKey, out st))
+                {
+                    st = new RuntimeState();
+                    Runtime[deviceKey] = st;
+                }
+                return st;
             }
-            return st;
         }
 
         public void MarkConnected(string deviceKey)
         {
-            RuntimeState st = GetRuntime(deviceKey);
-            if (!st.Connected || st.SinceUtc == DateTime.MinValue)
+            lock (SyncRoot)
             {
-                st.Connected = true;
-                st.SinceUtc = DateTime.UtcNow;
-                st.LastLevel = 100;
-                st.HasLastLevel = true;
-                SaveDeferred();
+                RuntimeState st = GetRuntime(deviceKey);
+                if (!st.Connected || st.SinceUtc == DateTime.MinValue)
+                {
+                    st.Connected = true;
+                    st.SinceUtc = DateTime.UtcNow;
+                    st.LastLevel = 100;
+                    st.HasLastLevel = true;
+                    SaveDeferred();
+                }
             }
         }
 
         public void MarkDisconnected(string deviceKey)
         {
-            RuntimeState st = GetRuntime(deviceKey);
-            if (st.Connected)
+            lock (SyncRoot)
             {
-                st.Connected = false;
-                SaveDeferred();
+                RuntimeState st = GetRuntime(deviceKey);
+                if (st.Connected)
+                {
+                    st.Connected = false;
+                    SaveDeferred();
+                }
             }
         }
 
@@ -662,87 +829,122 @@ namespace WirelessBattery
         /// </summary>
         public bool UpdateLinkState(string deviceKey, bool physicallyConnected, out bool pending)
         {
-            RuntimeState st = GetRuntime(deviceKey);
-            bool changed = false;
-            pending = false;
-
-            if (physicallyConnected)
+            lock (SyncRoot)
             {
-                if (st.DisconnectedSinceUtc != DateTime.MinValue)
+                RuntimeState st = GetRuntime(deviceKey);
+                bool changed = false;
+                pending = false;
+
+                if (physicallyConnected)
                 {
-                    st.DisconnectedSinceUtc = DateTime.MinValue;
+                    if (st.DisconnectedSinceUtc != DateTime.MinValue)
+                    {
+                        st.DisconnectedSinceUtc = DateTime.MinValue;
+                        changed = true;
+                    }
+                    if (st.LinkMisses != 0) st.LinkMisses = 0;
+                    if (!st.Connected)
+                    {
+                        st.Connected = true;
+                        changed = true;
+                    }
+                    if (changed) SaveDeferred();
+                    return true;
+                }
+
+                bool wasConnected = st.Connected || st.HasLastLevel;
+                if (!wasConnected)
+                {
+                    pending = false;
+                    if (st.Connected) { st.Connected = false; SaveDeferred(); }
+                    return false;
+                }
+
+                st.LinkMisses = st.LinkMisses + 1;
+                if (st.DisconnectedSinceUtc == DateTime.MinValue)
+                {
+                    st.DisconnectedSinceUtc = DateTime.UtcNow;
                     changed = true;
                 }
-                if (st.LinkMisses != 0) st.LinkMisses = 0;
-                if (!st.Connected)
+
+                double seconds = (DateTime.UtcNow - st.DisconnectedSinceUtc).TotalSeconds;
+                if (st.LinkMisses >= 2 && seconds >= 90.0)
                 {
-                    st.Connected = true;
-                    changed = true;
+                    pending = false;
+                    if (st.Connected) { st.Connected = false; changed = true; }
+                }
+                else
+                {
+                    pending = true;
                 }
                 if (changed) SaveDeferred();
-                return true;
+                return pending || st.Connected;
             }
-
-            bool wasConnected = st.Connected || st.HasLastLevel;
-            if (!wasConnected)
-            {
-                pending = false;
-                if (st.Connected) { st.Connected = false; SaveDeferred(); }
-                return false;
-            }
-
-            st.LinkMisses = st.LinkMisses + 1;
-            if (st.DisconnectedSinceUtc == DateTime.MinValue)
-            {
-                st.DisconnectedSinceUtc = DateTime.UtcNow;
-                changed = true;
-            }
-
-            double seconds = (DateTime.UtcNow - st.DisconnectedSinceUtc).TotalSeconds;
-            if (st.LinkMisses >= 2 && seconds >= 90.0)
-            {
-                pending = false;
-                if (st.Connected) { st.Connected = false; changed = true; }
-            }
-            else
-            {
-                pending = true;
-            }
-            if (changed) SaveDeferred();
-            return pending || st.Connected;
         }
 
         public void SetLastLevel(string deviceKey, int level)
         {
-            RuntimeState st = GetRuntime(deviceKey);
-            if (!st.HasLastLevel || st.LastLevel != level)
+            lock (SyncRoot)
             {
-                st.HasLastLevel = true;
-                st.LastLevel = level;
-                SaveDeferred();
+                RuntimeState st = GetRuntime(deviceKey);
+                if (!st.HasLastLevel || st.LastLevel != level)
+                {
+                    st.HasLastLevel = true;
+                    st.LastLevel = level;
+                    SaveDeferred();
+                }
             }
         }
 
         public int? GetLastLevel(string deviceKey)
         {
-            RuntimeState st = GetRuntime(deviceKey);
-            return st.HasLastLevel ? (int?)st.LastLevel : null;
+            lock (SyncRoot)
+            {
+                RuntimeState st = GetRuntime(deviceKey);
+                return st.HasLastLevel ? (int?)st.LastLevel : null;
+            }
         }
 
         public bool IsDeviceEnabled(string deviceKey)
         {
-            bool enabled = true;
-            if (EnabledDevices.TryGetValue(deviceKey, out enabled)) return enabled;
-            return true;
+            lock (SyncRoot)
+            {
+                bool enabled = true;
+                if (EnabledDevices.TryGetValue(deviceKey, out enabled)) return enabled;
+                return true;
+            }
         }
 
         public void SetDeviceEnabled(string deviceKey, bool enabled)
         {
             // 顺手补一条“已发现”：否则这个键不会出现在 GetDeviceKeys 里，
             // 勾选状态也就不会被写进 settings.ini（表现为“取消勾选重启后又回来了”）。
-            SeedDiscovered(deviceKey);
-            EnabledDevices[deviceKey] = enabled;
+            lock (SyncRoot)
+            {
+                SeedDiscovered(deviceKey);
+                EnabledDevices[deviceKey] = enabled;
+            }
             Save();
+        }
+
+        /// <summary>
+        /// 设置页一次保存整批勾选状态：整批在同一把锁里写入，不触发落盘（由调用方统一 Save）。
+        /// 避免界面线程逐个改 EnabledDevices 时扫描线程正好在写盘枚举。
+        /// </summary>
+        public void SetDevicesEnabled(List<string> keys, List<bool> enabled)
+        {
+            if (keys == null || enabled == null) return;
+            lock (SyncRoot)
+            {
+                int n = Math.Min(keys.Count, enabled.Count);
+                for (int i = 0; i < n; i++)
+                {
+                    string key = keys[i];
+                    if (string.IsNullOrEmpty(key)) continue;
+                    SeedDiscovered(key);
+                    EnabledDevices[key] = enabled[i];
+                }
+            }
         }
 
         // ---- 型号级勾选（门控用）：可勾选列表 = 已发现型号，勾选状态 = EnabledDevices ----
@@ -750,39 +952,48 @@ namespace WirelessBattery
         internal void SeedDiscovered(string key)
         {
             if (string.IsNullOrEmpty(key)) return;
-            if (ContainsIgnore(DiscoveredKeys, key)) return;
-            DiscoveredKeys.Add(key);
+            lock (SyncRoot)
+            {
+                if (ContainsIgnore(DiscoveredKeys, key)) return;
+                DiscoveredKeys.Add(key);
+            }
         }
 
         /// <summary>扫描时发现新型号：加入可勾选列表并默认勾选。返回是否为新型号（调用方据此决定是否落盘）。</summary>
         public bool NoteDiscovered(string key)
         {
             if (string.IsNullOrEmpty(key)) return false;
-            if (ContainsIgnore(DiscoveredKeys, key)) return false;
-            DiscoveredKeys.Add(key);
-            if (!EnabledDevices.ContainsKey(key)) EnabledDevices[key] = true;
-            return true;
+            lock (SyncRoot)
+            {
+                if (ContainsIgnore(DiscoveredKeys, key)) return false;
+                DiscoveredKeys.Add(key);
+                if (!EnabledDevices.ContainsKey(key)) EnabledDevices[key] = true;
+                return true;
+            }
         }
 
         /// <summary>设置页要列出的型号：原来的两个固定型号在前，其余按名字排序。</summary>
         public List<string> GetDeviceKeys()
         {
-            List<string> list = new List<string>();
-            list.Add("MCHOSE");
-            list.Add("K02BS");
-            List<string> others = new List<string>();
-            for (int i = 0; i < DiscoveredKeys.Count; i++)
+            lock (SyncRoot)
             {
-                string key = DiscoveredKeys[i];
-                if (string.IsNullOrEmpty(key)) continue;
-                if (string.Equals(key, "MCHOSE", StringComparison.OrdinalIgnoreCase)) continue;
-                if (string.Equals(key, "K02BS", StringComparison.OrdinalIgnoreCase)) continue;
-                if (ContainsIgnore(others, key)) continue;
-                others.Add(key);
+                List<string> list = new List<string>();
+                list.Add("MCHOSE");
+                list.Add("K02BS");
+                List<string> others = new List<string>();
+                for (int i = 0; i < DiscoveredKeys.Count; i++)
+                {
+                    string key = DiscoveredKeys[i];
+                    if (string.IsNullOrEmpty(key)) continue;
+                    if (string.Equals(key, "MCHOSE", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (string.Equals(key, "K02BS", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (ContainsIgnore(others, key)) continue;
+                    others.Add(key);
+                }
+                others.Sort(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < others.Count; i++) list.Add(others[i]);
+                return list;
             }
-            others.Sort(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < others.Count; i++) list.Add(others[i]);
-            return list;
         }
 
         private static bool ContainsIgnore(List<string> list, string key)
@@ -797,25 +1008,31 @@ namespace WirelessBattery
         /// <summary>取消勾选：记下暂停时刻，阶梯“已保持”不再随时间增长。</summary>
         public void PauseLadder(string key)
         {
-            RuntimeState st = GetRuntime(key);
-            if (st.PausedUtc != DateTime.MinValue) return;
-            st.PausedUtc = DateTime.UtcNow;
+            lock (SyncRoot)
+            {
+                RuntimeState st = GetRuntime(key);
+                if (st.PausedUtc != DateTime.MinValue) return;
+                st.PausedUtc = DateTime.UtcNow;
+            }
             Save();
         }
 
         /// <summary>重新勾选：把暂停期间的时间补回各计时基准，阶梯从暂停处继续。</summary>
         public void ResumeLadder(string key)
         {
-            RuntimeState st = GetRuntime(key);
-            if (st.PausedUtc == DateTime.MinValue) return;
-            TimeSpan gap = DateTime.UtcNow - st.PausedUtc;
-            if (gap > TimeSpan.Zero)
+            lock (SyncRoot)
             {
-                if (st.HasBtStage && st.BtStageUtc != DateTime.MinValue) st.BtStageUtc = st.BtStageUtc + gap;
-                if (st.ModeSinceUtc != DateTime.MinValue) st.ModeSinceUtc = st.ModeSinceUtc + gap;
-                if (st.DisconnectedSinceUtc != DateTime.MinValue) st.DisconnectedSinceUtc = st.DisconnectedSinceUtc + gap;
+                RuntimeState st = GetRuntime(key);
+                if (st.PausedUtc == DateTime.MinValue) return;
+                TimeSpan gap = DateTime.UtcNow - st.PausedUtc;
+                if (gap > TimeSpan.Zero)
+                {
+                    if (st.HasBtStage && st.BtStageUtc != DateTime.MinValue) st.BtStageUtc = st.BtStageUtc + gap;
+                    if (st.ModeSinceUtc != DateTime.MinValue) st.ModeSinceUtc = st.ModeSinceUtc + gap;
+                    if (st.DisconnectedSinceUtc != DateTime.MinValue) st.DisconnectedSinceUtc = st.DisconnectedSinceUtc + gap;
+                }
+                st.PausedUtc = DateTime.MinValue;
             }
-            st.PausedUtc = DateTime.MinValue;
             Save();
         }
 
@@ -831,7 +1048,7 @@ namespace WirelessBattery
             card.Subtitle = isK02
                 ? "VID 10D6 · PID 4801 · 2.4G / 蓝牙 游戏耳机"
                 : "VID 3837 · PID 100A · 迈从 2.4G 鼠标";
-            card.Mode = isK02 ? "双模" : "2.4G";
+            card.ModeKind = isK02 ? DeviceMode.Dual : DeviceMode.Wireless24G;
             card.ThemeColor = isK02 ? Color.FromArgb(46, 144, 250) : Color.FromArgb(18, 183, 106);
             card.Connected = false;
             int? level = GetLastLevel(key);
@@ -853,6 +1070,7 @@ namespace WirelessBattery
                 : Color.FromArgb(152, 162, 179);
             card.CanEstimate = isK02;
             card.EstimateEnabled = isK02 && GetEstimateConfig(key).Enabled;
+            ApplyDeviceType(card);
             return card;
         }
 
@@ -886,6 +1104,7 @@ namespace WirelessBattery
             bool isK02 = string.Equals(key, "K02BS", StringComparison.OrdinalIgnoreCase);
             bool isMchose = string.Equals(key, "MCHOSE", StringComparison.OrdinalIgnoreCase);
             bool isBluetooth = key.Length >= 3 && string.Equals(key.Substring(0, 3), "BT:", StringComparison.OrdinalIgnoreCase);
+            bool isXInput = XInputReader.IsXInputKey(key);
 
             RuntimeState st = GetRuntime(key);
             // 只有“上次关闭时还连着、而且最近一天内确实见过”的型号才恢复卡片。
@@ -896,16 +1115,21 @@ namespace WirelessBattery
             if (!isK02 && !isMchose && !(st.Connected && fresh)) return;
 
             bool hasLevel = st.HasLastLevel;
-            string mode = string.IsNullOrEmpty(st.LastMode) ? (isK02 ? "双模" : "2.4G") : st.LastMode;
-            Color theme = (isK02 || isBluetooth) ? Color.FromArgb(46, 144, 250) : Color.FromArgb(18, 183, 106);
+            // LastMode 落盘的是中文文案；解析不成（空值或旧/未知写法）时按型号回落到默认模式。
+            DeviceMode fallbackMode = isK02 ? DeviceMode.Dual : (isXInput ? DeviceMode.XInput : DeviceMode.Wireless24G);
+            DeviceMode modeKind = DeviceModes.Parse(st.LastMode, fallbackMode);
+            string mode = DeviceModes.Text(modeKind);
+            Color theme = (isK02 || isBluetooth) ? Color.FromArgb(46, 144, 250)
+                : (isXInput ? Color.FromArgb(139, 92, 246) : Color.FromArgb(18, 183, 106));
 
             DeviceCardModel card = new DeviceCardModel();
             card.DeviceKey = key;
             card.Title = TitleOf(key);
             if (isK02) card.Subtitle = "VID 10D6 · PID 4801 · 2.4G / 蓝牙 游戏耳机";
             else if (isMchose) card.Subtitle = "VID 3837 · PID 100A · 迈从 2.4G 鼠标";
+            else if (isXInput) card.Subtitle = "XInput · 四档电量（估算）";
             else card.Subtitle = "";
-            card.Mode = mode;
+            card.ModeKind = modeKind;
             card.ThemeColor = theme;
             card.Connected = st.Connected;
             card.HasLevel = hasLevel;
@@ -927,6 +1151,7 @@ namespace WirelessBattery
             card.CanEstimate = isK02;
             card.EstimateEnabled = isK02 && GetEstimateConfig(key).Enabled;
             card.CanGpwSetup = IsGpwDeviceKey(key);
+            ApplyDeviceType(card);
             result.Cards.Add(card);
         }
 
@@ -950,6 +1175,15 @@ namespace WirelessBattery
         /// 4. 每一档的时长按五个固定权重区间分配（见 SegmentHours），权重不参与计时锚点签名。
         /// </summary>
         public int EstimateBt(string deviceKey, int reported, out double usedHours, out int next,
+            out bool invalid, out string invalidReason, out int projected)
+        {
+            lock (SyncRoot)
+            {
+                return EstimateBtCore(deviceKey, reported, out usedHours, out next, out invalid, out invalidReason, out projected);
+            }
+        }
+
+        private int EstimateBtCore(string deviceKey, int reported, out double usedHours, out int next,
             out bool invalid, out string invalidReason, out int projected)
         {
             EstimateConfig cfg = GetEstimateConfig(deviceKey);

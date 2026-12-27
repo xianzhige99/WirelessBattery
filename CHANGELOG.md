@@ -55,6 +55,7 @@
 - 新配置键：`NotifyDeviceEvents`、`Alert.<键>.Threshold`、`Runtime.<键>.EvChg/EvConn`（旧配置缺省即默认）。
 - 真机冒烟：`--once`、`--json`、`--tray` 在 `%TEMP%` 副本运行正常，未触动 `bin\settings.ini`。
 - 文档整理（上传 GitHub 前）：新增 `docs/README.md` 文档索引；`docs/04-发布到GitHub.md` 按「仓库已存在 + CI 自动发布」重写为发版手册（删掉旧个人路径与过期的手动步骤）；`docs/00-交接.md` 对齐文件行数 / 型号数 / 规则表述并去掉个人工作区路径；`docs/01-现状梳理与优化建议.md` 顶部标注为历史快照；`docs/05` 补充「只推单个新 tag，不要 `git push --tags`」；README「参与开发」指向文档索引。
+- **CI 修复（首次实跑 `release` 任务发现）**：`Publish GitHub Release` 步失败（Actions 的 powershell 步骤默认 `$ErrorActionPreference='Stop'`，旧脚本用 `gh release view ... 2>$null` 探测 Release 是否存在，`gh` 写 stderr 被当成终止错误）。改为该步全程 `Continue`、只按 `$LASTEXITCODE` 判断并显式 `throw`；本地用假 `gh` 模拟「首次发布 / 已存在则 edit+upload」两条路径均通过。
 - 已知未做：**F12 高 DPI 适配**、**F8 电量历史曲线**、**F11 首次运行向导**、**F15 颜色阈值可配**、**F19 完整声明式设备表**、**F20 新品牌 Reader**（需真机/抓包）；见 `docs/00-交接.md` §8。
 
 ## 1.5.0 · 2026-12-27

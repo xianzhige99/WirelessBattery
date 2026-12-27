@@ -99,6 +99,7 @@ Add-Content -LiteralPath dist\notes.md -Value "`r`n---`r`nSHA256 ($($zip.Name)):
 | `fatal: tag 'v1.6.0' already exists` | 本地已有同名 tag：`git tag -d v1.6.0` 后重打（仅限未推送的 tag） |
 | `tag ... already exists`（远端） | 说明该标签已推过：内容没变就不必动；真要重发得先删远端标签（§4），或直接发下一个补丁版本号 |
 | tag 推上去了但没出 Release | 看 Actions：① 标签是否 `v*` 开头；② `release` 任务日志哪一步失败（多为 `pack.ps1` / `release-notes.ps1` 报错或权限问题）；③ 仓库 Settings → Actions 是否允许工作流运行。修好后重跑该运行（幂等） |
+| `release` 任务停在 `Publish GitHub Release`（`Process completed with exit code 1`，没有别的线索） | Actions 的 powershell 步骤默认 `$ErrorActionPreference='Stop'`，此时原生程序写 stderr 再配合 `2>$null` 会被当成终止错误（`gh release view` 找不到 Release 时恰好会写 stderr）。工作流该步已改为全程 `Continue` + 显式检查 `$LASTEXITCODE`；以后加类似步骤请沿用同一写法（或改用 `shell: bash`） |
 | Release 说明为空或错位 | `CHANGELOG.md` 顶部标题不是 `## x.y.z ...` 格式，或 `tools\release-notes.ps1` 被存成了无 BOM 的 UTF-8（中文注释吞行）。本地 `tools\release-notes.ps1 -Version vX.Y.Z` 预览确认 |
 | `git fetch` 报 `would clobber existing tag`（`v1.4.0`） | 本地与远端历史 tag 同名不同指向；忽略即可，发布只推单个新 tag（见 §1 注意） |
 | 本机提示 `gh : 无法将“gh”项识别为 cmdlet` | 本机没装 GitHub CLI，不影响发布：自动发布用的是 GitHub runner 自带的 `gh`；手动步骤用网页即可 |

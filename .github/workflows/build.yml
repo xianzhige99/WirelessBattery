@@ -69,6 +69,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # 注意：Actions 的 powershell 步骤默认 $ErrorActionPreference='Stop'，此时原生程序写 stderr
+          # 再配合 2>$null 会被当成终止错误（gh release view 找不到 Release 时就会写 stderr）。
+          # 所以本步全程用 Continue：gh 的提示走 stderr 不终止，失败一律看 $LASTEXITCODE 并 throw。
+          $ErrorActionPreference = 'Continue'
           $tag = "${{ github.ref_name }}"
           $zip = (Get-ChildItem dist\WirelessBattery-*-win64.zip | Select-Object -First 1).FullName
           if (-not $zip) { throw "release zip not found in dist\" }

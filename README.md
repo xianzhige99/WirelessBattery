@@ -394,11 +394,14 @@ tools/pack.ps1        → dist/WirelessBattery-1.6.0.0-win64.zip
 
 ## 许可
 
-[MIT-NC（MIT 非商业许可）](LICENSE) © 2026 xianzhige99 —— 基于 MIT 许可证，**附加仅限非商业用途的限制**（自 2026-12-27 起；更早版本的副本按各自包含的 `LICENSE` 为准）：
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE) **MITNC-1.0（MIT + NO CLAUDE License）** © 2026 xianzhige99
 
-- **允许**：个人使用、学习、学术研究、教学、非营利组织与非商业项目（须保留版权声明与许可声明，软件按「原样」提供、不附带担保）。
-- **商业用途需授权**：出售 / 付费分发、集成进商业产品或付费服务、收费服务、营利性公司或组织在其业务中使用等，均须事先取得作者的书面授权（通过 Issues 联系）。
-- 本软件不是 OSI 认可的开源软件：源码公开，但仅限非商业使用。
+`LICENSE` 为 [the-shop/mitnc](https://github.com/the-shop/mitnc) v1.0 的官方原文（仅替换版权行），自 2026-12-27 起适用；更早版本的副本按各自当时包含的 MIT `LICENSE` 为准。
+
+- **对所有人照常宽松（含商用）**：Anthropic 以外的任何人 / 组织都可以免费使用、复制、修改、合并、发布、分发、再许可、销售本软件；再分发或衍生作品须保留版权声明、本许可声明与第 2 节（NO CLAUDE EXCLUSION），并继续受第 2 节约束。
+- **唯独排除 Anthropic**（第 2 节）：Anthropic, PBC 及其关联方、代其行事的高管 / 员工 / 外包 / 代理，以及由其拥有、运营或控制的爬虫、抓取器、训练 / 评测管线、模型、产品与服务（点名 `Claude`、`Claude Code`、`ClaudeBot`、`Claude-Web`、`Claude-User`、`Claude-SearchBot`、`anthropic-ai` 及后续版本与内部研究模型）不获得本作品的任何权利；任何再许可或转让给排除方的行为均属无效；同时明示保留文本与数据挖掘权（含欧盟 2019/790 第 4(3) 条）。
+- 本许可不是 OSI 认可的开源许可证（针对特定主体的限制不符合开源定义），属于 source-available；GitHub 的许可证识别会显示为 Other / 自定义许可。
+- 普通开发者不受影响：可以照常在自己的项目里使用任何工具，但不得把本作品转交给 Anthropic 或其关联方。
 
 ## 免责声明
 
